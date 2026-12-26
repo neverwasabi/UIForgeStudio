@@ -1,0 +1,22 @@
+# Unreal Engine build & cache artifacts
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+
+# IDE & OS files
+.vs/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Python bytecode
+*.pyc
+__pycache__/
+
+# Game-specific showcase screens excluded from open-source / Fab releases
+Content/PBChallenge/
+
+# Release archives & private store listing notes
+*.zip
+FAB_LISTING_GUIDE.md

@@ -1,0 +1,30 @@
+{
+	"FileVersion": 3,
+	"Version": 4,
+	"VersionName": "2.9.0",
+	"FriendlyName": "UI Forge Studio",
+	"Description": "Live 3-Pane Split Editor with Dark/Light Studio Theme, Canvas Zoom/Pan & Clipping, Edit/Test Click Mode, 100% Paginated Asset Browser, Adaptive Overlay & Aura FX (11 procedural MD_UI shaders), Pixel 9-Slice, 5x2 Button States, Movable X/Y Guidelines, Safe-Zone & Pro UI Checklist, and loopback 127.0.0.1:19880 HTTP/MCP AI Bridge for Unreal Engine 5.5+.",
+	"Category": "User Interface",
+	"CreatedBy": "UI Forge Studio",
+	"CreatedByURL": "https://github.com/neverwasabi/UIForgeStudio",
+	"DocsURL": "https://github.com/neverwasabi/UIForgeStudio#readme",
+	"MarketplaceURL": "",
+	"SupportURL": "https://github.com/neverwasabi/UIForgeStudio/issues",
+	"EngineVersion": "5.5.0",
+	"CanContainContent": true,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "UIForgeStudio",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "UIForgeStudioEditor",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
+		}
+	]
+}

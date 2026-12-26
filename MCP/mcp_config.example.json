@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "uiforge-studio": {
+      "command": "python",
+      "args": [
+        "Plugins/UIForgeStudio/MCP/uiforge_mcp_server.py"
+      ],
+      "env": {
+        "UIFORGE_HOST": "127.0.0.1",
+        "UIFORGE_PORT": "19880"
+      }
+    }
+  }
+}

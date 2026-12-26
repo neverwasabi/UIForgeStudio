@@ -1,0 +1,104 @@
+# UI Forge Studio v2.9.0
+
+**UI Forge Studio** is an open-source (MIT) Unreal Engine 5.5+ plugin for live UMG theming, interactive layout editing, procedural UI motion FX, accessibility auditing, and AI-assisted styling — with zero PIE required.
+
+Restyle, reposition, re-anchor, rotate, Z-order, color-shift, 9-slice, and animate entire HUDs and menus from a single `UUIForgeThemeDataAsset` inside an always-live 3-pane Slate workspace.
+
+---
+
+## Highlights (v2.9.0)
+
+- **Dark / Light Studio Theme, Canvas Zoom/Pan & Clipping, and `Edit / Test` Click Mode**: Switch between dark and light studio workspaces, zoom/pan freely around the clipped 16:9 canvas, and toggle `Edit` (drag/select) vs `Test` (interactive hover/press) mode live.
+- **Adaptive Overlay & Aura FX (11 New Procedural `MD_UI` Shaders)**: Stack 11 pure-math, texture-free, aspect-aware overlay shaders under `/UIForgeStudio/Materials/Overlays/` (`M_UIF_AuraGlow`, `M_UIF_LightRays`, `M_UIF_FallingParticles`, `M_UIF_DiagonalSweep`, `M_UIF_RingPulse`, `M_UIF_RadialSegments`, `M_UIF_BlindWipe`, `M_UIF_WaveWarp`, `M_UIF_HalftoneShimmer`, `M_UIF_HexGridPulse`, `M_UIF_CheckerWipe`) with a unified parameter contract (`Color`, `Speed`, `Intensity`, `Opacity`, `Scale`, `Feather`, `AspectRatio`).
+- **100% Paginated Asset Browser**: Browse every plugin and project sprite/material smoothly with responsive pagination across large asset libraries.
+
+- **Live 3-Pane Split Editor (`Window → Tools → UI Forge Live Studio`)**: Docked hierarchy / mode switcher, interactive 16:9 canvas viewport, and embedded live Inspector — edit any theme without pressing Play, or click **Open in UI Forge Live Studio** on any `DA_UIF_Theme_*` asset.
+- **UI Project Folders & Seasonal Event Variant Packs**: Organize screens, themes, and templates into clean UI project folders and switch seasonal/event theme variant packs (e.g., Halloween, Winter) without duplicating Widget Blueprints.
+- **Precision Layout, 1–50px Step Controls & Movable X/Y Ruler Guidelines**: Adjust position, size, scale, rotation, anchor preset, and Z-order with configurable **1–50px** nudge/step controls and draggable X/Y ruler guidelines directly on the live canvas.
+- **Context-Sensitive Inspector (All Widget Types + Containers & Inputs)**: Automatically surfaces only relevant properties for Buttons, Images, Borders, Progress Bars, Text Blocks, Containers, and Input widgets (`TextJustification`, `bAutoWrapText`, `bAutoShrinkText`, `bLocked`, overhang clipping, focus rings, and double-tap guards).
+- **Quick Swap, Pixel 9-Slice, Color & Hue, and 5×2 Button States**:
+  - One-click **Quick Swap** for sprites and `MD_UI` materials
+  - **Pixel 9-Slice** (`SliceMarginPx`) auto-converted safely from texture dimensions to UV ratios
+  - **Universal Color & Hue**: `TintColor`, `HueShift` (`-180..+180°`), `Saturation` (`0..2`), and `Brightness` (`0.2..2.0`)
+  - **5×2 Button State Matrix**: `Idle`, `Hovered`, `Pressed`, `Disabled`, and `Active` (+ Active Hovered / Pressed / Disabled) sprite and material overrides
+- **Motion FX Layers & `Ask Agent For More Animations`**: Stack up to 16 runtime FX layers (sheen sweeps, glow overlays, wave distortion, pulse/shake/orbit animations), apply quick presets, or request/register custom agent-authored `CustomMotionRecipe` presets right from the editor.
+- **Safe-Zone, Pseudo-Loc (+40%), Colorblind Sim & Pro UI Checklist**: Built-in `USafeZone` framing preview, `+40%` pseudo-localization stress testing, Brettel/Viénot colorblind simulation, and automated Pro UI Checklist validation.
+- **Loopback AI/MCP Bridge (`127.0.0.1:19880`)**: Local-only HTTP server (19 `/uiforge/v1/*` routes) + zero-dependency Python 3.10+ stdio MCP server (`MCP/uiforge_mcp_server.py`) with `FScopedTransaction` Undo support and safe **Dry-Run Batch** staging/commit/rollback.
+
+---
+
+## Clean Content Separation
+
+The plugin keeps all runtime and shipped content self-contained with **zero `/Game/` hard dependencies** in the Runtime module and **zero game-specific screens** in open-source or Fab builds:
+
+| Folder | Mount Path | Contents |
+| --- | --- | --- |
+| `Content/Materials/` | `/UIForgeStudio/Materials` | Modular `MD_UI` master shaders, 11 procedural `Overlays/` shaders, `MF_UI_*` pure-math Material Functions, and ready-to-use `MI_UIF_*` instances |
+| `Content/Textures/` | `/UIForgeStudio/Textures` | Crisp `UserInterface2D` RGBA UI sprites, button states, badges, bars, and cards |
+| `Content/Templates/` | `/UIForgeStudio/Templates` | Ready-to-use `WBP_UIF_Template_*` & `DA_UIF_Template_*` layouts (`ActionRPG_HUD`, `MainMenu`, `InventoryLoadout`, `VictoryLootModal`) |
+| `Content/Demo/` | `/UIForgeStudio/Demo` | Interactive `WBP_UIF_Showcase`, `L_UIF_Showcase`, and starter themes |
+
+---
+
+## Quick Start (4 Steps)
+
+1. **Open the Live Studio**: Launch Unreal Editor and open **Window → Tools → UI Forge Live Studio**.
+2. **Pick or Duplicate a Theme**: Choose a workspace template (`Material Lab`, `Action RPG HUD`, `Main Menu`, `Inventory`, or `Victory Modal`) or open any `DA_UIF_Theme_*` under `/UIForgeStudio/Demo/`, then duplicate it into `/Game/UIForgeThemes/`.
+3. **Bind Your Widget in Blueprint (or C++)**:
+   - **Blueprint**: In `Event Construct`, call **`Apply UI Forge Theme`** (`Target Widget = Self`, `Theme = DA_MyGameTheme`) and store the returned **`UUIForgeController`**.
+   - **C++**:
+     ```cpp
+     #include "UIForgeBlueprintLibrary.h"
+     #include "UIForgeController.h"
+
+     Controller = UUIForgeBlueprintLibrary::ApplyUIForgeTheme(this, MyTheme, true);
+     ```
+4. **Style Live (No PIE Needed)**: Drag elements on the canvas with X/Y ruler guidelines, adjust 9-slice pixels, HSV controls, button states, and Motion FX layers, then save your theme asset.
+
+---
+
+## Installation
+
+### Option A — Epic Fab (1-Click)
+1. Install **UI Forge Studio** from Fab into your desired engine version (`UE 5.7`, `5.8`, or `5.9`).
+2. Enable **UI Forge Studio** under **Edit → Plugins** and restart the editor.
+
+### Option B — GitHub Clone (Source / UE 5.5+)
+```bash
+git clone <YOUR_GITHUB_REPO_URL> Plugins/UIForgeStudio
+```
+1. Place the repository at `<YourProject>/Plugins/UIForgeStudio/` (so `UIForgeStudio.uplugin` sits directly inside `Plugins/UIForgeStudio/`).
+2. Right-click your `.uproject` → **Generate Visual Studio project files**, build in your IDE (or let Unreal Editor compile on launch), and enable the plugin.
+
+---
+
+## Multi-Version Compatibility
+
+- **Authored in UE 5.5**: All shipped `.uasset` and `.umap` files are authored in Unreal Engine **5.5** for maximum forward compatibility with **UE 5.7 / 5.8 / 5.9** (UE assets upgrade forward cleanly, never backward).
+- **Packaging per Engine Version**: Use the included `package_fab_release.ps1` script to stage a clean release, patch `"EngineVersion"`, optionally validate with `RunUAT BuildPlugin`, and produce an unencrypted `UIForgeStudio_v2.9.0_UE<Major.Minor>.zip`:
+  ```powershell
+  .\package_fab_release.ps1 -EngineRoot "C:\Program Files\Epic Games\UE_5.5" -EngineVersion "5.5.0"
+  ```
+
+---
+
+## AI / MCP Documentation
+
+- **HTTP / MCP Route & Schema Reference**: [`AGENTS.md`](AGENTS.md)
+- **Agent Handover & Material Contract**: [`MCP/AGENT_HANDOVER.md`](MCP/AGENT_HANDOVER.md)
+
+Enable the loopback-only bridge under **Edit → Project Settings → Plugins → UI Forge Studio** (`Enable MCP Bridge`, default `127.0.0.1:19880`) and launch `MCP/uiforge_mcp_server.py` with Python **3.10+** (zero `pip install` dependencies required).
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
+
+---
+
+## Support
+
+**UI Forge Studio** is free and open-source under the MIT License. If it saves you time or ships in your project, optional support is always appreciated:
+
+[![Support via PayPal](https://img.shields.io/badge/Support-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/GhennadiiTihonov)
