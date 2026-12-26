@@ -20,9 +20,27 @@ UI Forge Studio is a standalone **Unreal Engine 5.5+** UMG theming, live 3-pane 
 
 The editor subsystem listens on **loopback only** (`127.0.0.1`, default port `19880`) and rejects non-loopback or cross-origin (`Origin` header) requests.
 
+**Quick-Start Health Check:**
+```bash
+curl http://127.0.0.1:19880/uiforge/v1/ping
+```
+
+**Golden Loop for AI Agents:**
+1. `GET /uiforge/v1/ping` → `GET /uiforge/v1/catalog` (discover routes, shaders, and presets).
+2. `POST /uiforge/v1/inspect_theme` (read current state before mutating).
+3. `POST /uiforge/v1/batch` with `dry_run: true` → review `diff` → `POST /uiforge/v1/commit_batch` → `POST /uiforge/v1/save_theme`.
+
+**Error Contract (HTTP Status Codes):**
+- `400` — Invalid JSON, missing/invalid field, or rejected asset path / op validation error.
+- `403` — Rejected non-loopback request or cross-origin `Origin` header.
+- `404` — `theme_path` or `widget_path` not found.
+- `500` — Failed to save package or persist `CustomMotionPresets.json`.
+
+*(Note: staging a new `dry_run: true` batch replaces any previously staged pending batch; call `commit_batch` or `rollback_batch` explicitly when finished.)*
+
 | # | Method | Route | Summary |
 | --- | --- | --- | --- |
-| 1 | `GET` | `/uiforge/v1/ping` | Health check, plugin version (`2.9.0`), engine version (`5.5`), bound port, and pending batch status. |
+| 1 | `GET` | `/uiforge/v1/ping` | Health check, plugin version (`2.9.0`), engine version (e.g., `5.5–5.9`), bound port, and pending batch status. |
 | 2 | `GET` | `/uiforge/v1/catalog` | Compact discovery schema, cached plugin asset counts, routes, quick/FX presets, and sample `MD_UI` material paths. |
 | 3 | `GET` | `/uiforge/v1/themes` | List `UUIForgeThemeDataAsset` assets in `/UIForgeStudio` and `/Game`. |
 | 4 | `GET` | `/uiforge/v1/presets` | List `MD_UI` materials with scalar/vector parameters plus built-in quick presets. |
@@ -190,7 +208,25 @@ Queue an animation request created by the editor's **Ask Agent For More Animatio
 ```
 
 ### Safe Dry-Run Batch Workflow (`batch` → `commit_batch` / `rollback_batch`)
-1. `POST /uiforge/v1/batch` with `"dry_run": true`, `"theme_path"`, `"transaction_name"`, and `"ops": [ ... ]`.
+1. `POST /uiforge/v1/batch` with `"dry_run": true`, `"theme_path"`, `"transaction_name"`, and `"ops": [ ... ]`:
+```json
+{
+  "theme_path": "/Game/UIForgeThemes/DA_MyTheme.DA_MyTheme",
+  "transaction_name": "Restyle Fight Buttons",
+  "dry_run": true,
+  "ops": [
+    {
+      "op": "set_element_style",
+      "group_name": "02. Buttons",
+      "element_name": "Btn_Play",
+      "style": {
+        "HueShift": 15.0,
+        "Brightness": 1.05
+      }
+    }
+  ]
+}
+```
 2. Inspect returned `batch_id`, `ops`, and `diff` (also displayed in the Editor **AI** drawer).
 3. Either `POST /uiforge/v1/commit_batch` with `{ "batch_id": "batch_1" }` (commits in one Undo-able `FScopedTransaction` with full rollback on failure) or `POST /uiforge/v1/rollback_batch`.
 

@@ -1,8 +1,10 @@
 # UI Forge Studio v2.9.0
 
-**UI Forge Studio** is an open-source (MIT) Unreal Engine 5.5+ plugin for live UMG theming, interactive layout editing, procedural UI motion FX, accessibility auditing, and AI-assisted styling — with zero PIE required.
+**UI Forge Studio** is a free, open-source (MIT) Unreal Engine **5.5+** live UI studio plugin with **zero PIE restarts**.
 
-Restyle, reposition, re-anchor, rotate, Z-order, color-shift, 9-slice, and animate entire HUDs and menus from a single `UUIForgeThemeDataAsset` inside an always-live 3-pane Slate workspace.
+- **Live visual theming:** Edit UMG themes, 9-slice pixels, 5×2 button states, and adaptive aura/motion FX live inside a 3-pane Slate workspace.
+- **Clean Runtime module:** Ship `UUIForgeThemeDataAsset` and `UUIForgeController` with **zero `/Game/` or CommonUI lock-in**.
+- **AI-agent ready:** Drive styling safely over a loopback-only HTTP/MCP bridge (`127.0.0.1:19880`) with dry-run staging (`batch` → `commit_batch` / `rollback_batch`) and single `FScopedTransaction` Undo.
 
 ---
 
@@ -29,14 +31,14 @@ Restyle, reposition, re-anchor, rotate, Z-order, color-shift, 9-slice, and anima
 
 ## Clean Content Separation
 
-The plugin keeps all runtime and shipped content self-contained with **zero `/Game/` hard dependencies** in the Runtime module and **zero game-specific screens** in open-source or Fab builds:
+All shipped content (**450 assets total**) is self-contained inside `/UIForgeStudio/` with **zero `/Game/` hard dependencies** in the Runtime module and **zero game-specific screens** in open-source or Fab builds:
 
 | Folder | Mount Path | Contents |
 | --- | --- | --- |
-| `Content/Materials/` | `/UIForgeStudio/Materials` | Modular `MD_UI` master shaders, 11 procedural `Overlays/` shaders, `MF_UI_*` pure-math Material Functions, and ready-to-use `MI_UIF_*` instances |
-| `Content/Textures/` | `/UIForgeStudio/Textures` | Crisp `UserInterface2D` RGBA UI sprites, button states, badges, bars, and cards |
-| `Content/Templates/` | `/UIForgeStudio/Templates` | Ready-to-use `WBP_UIF_Template_*` & `DA_UIF_Template_*` layouts (`ActionRPG_HUD`, `MainMenu`, `InventoryLoadout`, `VictoryLootModal`) |
-| `Content/Demo/` | `/UIForgeStudio/Demo` | Interactive `WBP_UIF_Showcase`, `L_UIF_Showcase`, and starter themes |
+| `Content/Materials/` | `/UIForgeStudio/Materials` | **39** `MD_UI` master shaders (`17` core + `11` procedural `Overlays/` + `11` themed masters), **74** `MI_UIF_*` instances, and **15** `MF_UI_*` pure-math functions |
+| `Content/Textures/` | `/UIForgeStudio/Textures` | **304** crisp `UserInterface2D` RGBA UI sprites, button states, badges, bars, and cards |
+| `Content/Templates/` | `/UIForgeStudio/Templates` | **8** assets: `4` `WBP_UIF_Template_*` & `4` `DA_UIF_Template_*` layouts (`ActionRPG_HUD`, `MainMenu`, `InventoryLoadout`, `VictoryLootModal`) |
+| `Content/Demo/` | `/UIForgeStudio/Demo` | **10** assets: interactive `WBP_UIF_Showcase`, `L_UIF_Showcase`, and `8` starter themes |
 
 ---
 
@@ -65,7 +67,7 @@ The plugin keeps all runtime and shipped content self-contained with **zero `/Ga
 
 ### Option B — GitHub Clone (Source / UE 5.5+)
 ```bash
-git clone <YOUR_GITHUB_REPO_URL> Plugins/UIForgeStudio
+git clone https://github.com/neverwasabi/UIForgeStudio.git Plugins/UIForgeStudio
 ```
 1. Place the repository at `<YourProject>/Plugins/UIForgeStudio/` (so `UIForgeStudio.uplugin` sits directly inside `Plugins/UIForgeStudio/`).
 2. Right-click your `.uproject` → **Generate Visual Studio project files**, build in your IDE (or let Unreal Editor compile on launch), and enable the plugin.
@@ -74,7 +76,7 @@ git clone <YOUR_GITHUB_REPO_URL> Plugins/UIForgeStudio
 
 ## Multi-Version Compatibility
 
-- **Authored in UE 5.5**: All shipped `.uasset` and `.umap` files are authored in Unreal Engine **5.5** for maximum forward compatibility with **UE 5.7 / 5.8 / 5.9** (UE assets upgrade forward cleanly, never backward).
+- **Authored in UE 5.5**: All shipped `.uasset` and `.umap` files are authored in Unreal Engine **5.5** for forward compatibility across **UE 5.6 / 5.7 / 5.8 / 5.9** (UE assets upgrade forward cleanly, never backward). Fab initial code plugin submissions target the three latest engine releases (`5.7 / 5.8 / 5.9`); **UE 5.5** builds live on GitHub Releases.
 - **Packaging per Engine Version**: Use the included `package_fab_release.ps1` script to stage a clean release, patch `"EngineVersion"`, optionally validate with `RunUAT BuildPlugin`, and produce an unencrypted `UIForgeStudio_v2.9.0_UE<Major.Minor>.zip`:
   ```powershell
   .\package_fab_release.ps1 -EngineRoot "C:\Program Files\Epic Games\UE_5.5" -EngineVersion "5.5.0"
@@ -82,12 +84,28 @@ git clone <YOUR_GITHUB_REPO_URL> Plugins/UIForgeStudio
 
 ---
 
-## AI / MCP Documentation
+## AI / MCP Setup & Documentation
 
 - **HTTP / MCP Route & Schema Reference**: [`AGENTS.md`](AGENTS.md)
 - **Agent Handover & Material Contract**: [`MCP/AGENT_HANDOVER.md`](MCP/AGENT_HANDOVER.md)
 
-Enable the loopback-only bridge under **Edit → Project Settings → Plugins → UI Forge Studio** (`Enable MCP Bridge`, default `127.0.0.1:19880`) and launch `MCP/uiforge_mcp_server.py` with Python **3.10+** (zero `pip install` dependencies required).
+Enable the loopback-only bridge under **Edit → Project Settings → Plugins → UI Forge Studio** (`Enable MCP Bridge`, default `127.0.0.1:19880`), then add `MCP/uiforge_mcp_server.py` (Python **3.10+**, zero `pip install` dependencies) to your MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "uiforge-studio": {
+      "command": "python",
+      "args": ["Plugins/UIForgeStudio/MCP/uiforge_mcp_server.py"],
+      "env": { "UIFORGE_HOST": "127.0.0.1", "UIFORGE_PORT": "19880" }
+    }
+  }
+}
+```
+
+### Known Limitations
+- **Tested on Win64 Editor (UE 5.5)** with Win64 + Android (`arm64+x64`) standalone `RunUAT BuildPlugin` compilation; UE 5.7–5.9 compatibility builds are generated via `package_fab_release.ps1`.
+- **Local-dev bridge only:** The `127.0.0.1:19880` HTTP/MCP bridge is loopback-only inside the Editor module and is never compiled into shipping game builds.
 
 ---
 
