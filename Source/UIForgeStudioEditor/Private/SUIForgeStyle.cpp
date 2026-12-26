@@ -2,6 +2,7 @@
 
 #include "SUIForgeStyle.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
+#include "Framework/Text/TextLayout.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/SlateColor.h"
@@ -51,15 +52,18 @@ namespace UIForgeStylePrivate
 
 		void Rebuild(bool bLight)
 		{
-			const FLinearColor PanelFill = bLight ? Hex(TEXT("F4F2EC")) : Hex(TEXT("1B1B18"));
-			const FLinearColor CardFill  = bLight ? Hex(TEXT("FFFFFF")) : Hex(TEXT("232320"));
-			const FLinearColor WellFill  = bLight ? Hex(TEXT("E9E6DE")) : Hex(TEXT("161614"));
-			const FLinearColor BorderCol = bLight ? Hex(TEXT("CFCAC0")) : Hex(TEXT("383832"));
-			const FLinearColor Vermilion = bLight ? Hex(TEXT("D94E32")) : Hex(TEXT("E85D3F"));
-			const FLinearColor Brass     = bLight ? Hex(TEXT("B4842B")) : Hex(TEXT("D4A84F"));
-			const FLinearColor Sage      = bLight ? Hex(TEXT("2E7D4F")) : Hex(TEXT("5FA777"));
-			const FLinearColor Danger    = bLight ? Hex(TEXT("C63732")) : Hex(TEXT("DC4C46"));
-			const FLinearColor CardHiBg  = bLight ? Hex(TEXT("FDF4F1")) : Hex(TEXT("2C2724"));
+			// Soft matte "Daylight Linen" light palette (zero pure-white glare) + warm "Obsidian Studio" dark palette.
+			const FLinearColor PanelFill = bLight ? Hex(TEXT("DBD7CE")) : Hex(TEXT("1B1B18"));
+			const FLinearColor CardFill  = bLight ? Hex(TEXT("E4E0D8")) : Hex(TEXT("232320"));
+			const FLinearColor WellFill  = bLight ? Hex(TEXT("CEC9BF")) : Hex(TEXT("161614"));
+			const FLinearColor BorderCol = bLight ? Hex(TEXT("A9A397")) : Hex(TEXT("383832"));
+			const FLinearColor Vermilion = bLight ? Hex(TEXT("C4462D")) : Hex(TEXT("E85D3F"));
+			const FLinearColor Brass     = bLight ? Hex(TEXT("9B6F1F")) : Hex(TEXT("D4A84F"));
+			const FLinearColor Sage      = bLight ? Hex(TEXT("296E45")) : Hex(TEXT("5FA777"));
+			const FLinearColor Danger    = bLight ? Hex(TEXT("B0312C")) : Hex(TEXT("DC4C46"));
+			const FLinearColor CardHiBg  = bLight ? Hex(TEXT("E9DDD8")) : Hex(TEXT("2C2724"));
+			const FLinearColor InkText   = Hex(TEXT("1F1D1A"));
+			const FLinearColor OnAccent  = Hex(TEXT("FAF9F5"));
 
 			// Mutate cached brushes in place so any existing raw pointers remain valid forever.
 			Panel         = FSlateRoundedBoxBrush(PanelFill, 6.0f, BorderCol, 1.0f);
@@ -68,36 +72,41 @@ namespace UIForgeStylePrivate
 			DarkWell      = FSlateRoundedBoxBrush(WellFill,  6.0f, BorderCol, 1.0f);
 			Pill          = FSlateRoundedBoxBrush(CardFill, 12.0f, BorderCol, 1.0f);
 
-			auto InitBtn = [](FButtonStyle& OutStyle, const FLinearColor& Base, const FLinearColor& Hover, const FLinearColor& Press, const FLinearColor& Border, float Radius = 6.0f)
+			auto InitBtn = [](FButtonStyle& OutStyle, const FLinearColor& Base, const FLinearColor& Hover, const FLinearColor& Press, const FLinearColor& Border, const FLinearColor& Fg, float Radius = 6.0f)
 			{
 				OutStyle = FAppStyle::Get().GetWidgetStyle<FButtonStyle>("Button");
 				OutStyle.SetNormal(FSlateRoundedBoxBrush(Base, Radius, Border, 1.0f));
 				OutStyle.SetHovered(FSlateRoundedBoxBrush(Hover, Radius, FLinearColor(FMath::Clamp(Border.R * 1.15f, 0.0f, 1.0f), FMath::Clamp(Border.G * 1.15f, 0.0f, 1.0f), FMath::Clamp(Border.B * 1.15f, 0.0f, 1.0f), Border.A), 1.0f));
 				OutStyle.SetPressed(FSlateRoundedBoxBrush(Press, Radius, Border, 1.0f));
 				OutStyle.SetDisabled(FSlateRoundedBoxBrush(FLinearColor(Base.R, Base.G, Base.B, Base.A * 0.45f), Radius, FLinearColor(Border.R, Border.G, Border.B, Border.A * 0.30f), 1.0f));
+				OutStyle.SetNormalForeground(FSlateColor(Fg));
+				OutStyle.SetHoveredForeground(FSlateColor(Fg));
+				OutStyle.SetPressedForeground(FSlateColor(Fg));
+				OutStyle.SetDisabledForeground(FSlateColor(FLinearColor(Fg.R, Fg.G, Fg.B, 0.45f)));
 				OutStyle.SetNormalPadding(FMargin(10.0f, 5.0f));
 				OutStyle.SetPressedPadding(FMargin(10.0f, 6.0f, 10.0f, 4.0f));
 			};
 
 			if (bLight)
 			{
-				InitBtn(DefaultBtn, Hex(TEXT("EAE7DF")), Hex(TEXT("DFDCD2")), Hex(TEXT("D5D1C6")), Hex(TEXT("C3BEB2")));
-				InitBtn(CyanBtn,    Hex(TEXT("D94E32")), Hex(TEXT("E26146")), Hex(TEXT("BE4229")), Hex(TEXT("B93E25"), 0.95f));
-				InitBtn(AmberBtn,   Hex(TEXT("B4842B")), Hex(TEXT("C5953A")), Hex(TEXT("996F22")), Hex(TEXT("946B1E"), 0.95f));
-				InitBtn(GreenBtn,   Hex(TEXT("2E7D4F")), Hex(TEXT("38915D")), Hex(TEXT("256640")), Hex(TEXT("23603C"), 0.95f));
-				InitBtn(DangerBtn,  Hex(TEXT("C63732")), Hex(TEXT("D64540")), Hex(TEXT("A92E2A")), Hex(TEXT("9E2A26"), 0.95f));
-				InitBtn(TabBtn,     Hex(TEXT("F4F2EC"), 0.0f), Hex(TEXT("E7E3D9"), 0.90f), Hex(TEXT("FFFFFF"), 1.0f), Hex(TEXT("CFCAC0"), 0.0f), 4.0f);
-				InitBtn(GhostBtn,   FLinearColor::Transparent, Hex(TEXT("E7E3D9"), 0.85f), Hex(TEXT("DAD5C9"), 0.90f), FLinearColor::Transparent, 5.0f);
+				InitBtn(DefaultBtn, Hex(TEXT("D3CEC3")), Hex(TEXT("C7C2B6")), Hex(TEXT("BBB5A8")), Hex(TEXT("9D978A")), InkText);
+				InitBtn(CyanBtn,    Hex(TEXT("C4462D")), Hex(TEXT("D3563C")), Hex(TEXT("A93B25")), Hex(TEXT("9C3520"), 0.95f), OnAccent);
+				InitBtn(AmberBtn,   Hex(TEXT("9B6F1F")), Hex(TEXT("B0802A")), Hex(TEXT("835D19")), Hex(TEXT("7B5717"), 0.95f), OnAccent);
+				InitBtn(GreenBtn,   Hex(TEXT("296E45")), Hex(TEXT("328252")), Hex(TEXT("205937")), Hex(TEXT("1E5232"), 0.95f), OnAccent);
+				InitBtn(DangerBtn,  Hex(TEXT("B0312C")), Hex(TEXT("C23E38")), Hex(TEXT("962824")), Hex(TEXT("8C2420"), 0.95f), OnAccent);
+				InitBtn(TabBtn,     Hex(TEXT("DBD7CE"), 0.0f), Hex(TEXT("CFCBC2"), 0.90f), Hex(TEXT("E4E0D8"), 1.0f), Hex(TEXT("A9A397"), 0.0f), InkText, 4.0f);
+				InitBtn(GhostBtn,   FLinearColor::Transparent, Hex(TEXT("CFCBC2"), 0.85f), Hex(TEXT("C2BDB2"), 0.90f), FLinearColor::Transparent, InkText, 5.0f);
 			}
 			else
 			{
-				InitBtn(DefaultBtn, Hex(TEXT("292924")), Hex(TEXT("34342E")), Hex(TEXT("1F1F1B")), Hex(TEXT("44443C")));
-				InitBtn(CyanBtn,    Hex(TEXT("C44B32")), Hex(TEXT("E85D3F")), Hex(TEXT("A83D27")), FLinearColor(Vermilion.R, Vermilion.G, Vermilion.B, 0.92f));
-				InitBtn(AmberBtn,   Hex(TEXT("B38A3B")), Hex(TEXT("D4A84F")), Hex(TEXT("96722E")), FLinearColor(Brass.R, Brass.G, Brass.B, 0.92f));
-				InitBtn(GreenBtn,   Hex(TEXT("376949")), Hex(TEXT("47845D")), Hex(TEXT("2A5238")), FLinearColor(Sage.R, Sage.G, Sage.B, 0.88f));
-				InitBtn(DangerBtn,  Hex(TEXT("7E2A27")), Hex(TEXT("A63632")), Hex(TEXT("61201D")), FLinearColor(Danger.R, Danger.G, Danger.B, 0.88f));
-				InitBtn(TabBtn,     Hex(TEXT("1B1B18"), 0.0f), Hex(TEXT("2C2C27"), 0.90f), Hex(TEXT("232320"), 1.0f), Hex(TEXT("383832"), 0.0f), 4.0f);
-				InitBtn(GhostBtn,   FLinearColor::Transparent, Hex(TEXT("2C2C27"), 0.85f), Hex(TEXT("1E1E1A"), 0.90f), FLinearColor::Transparent, 5.0f);
+				const FLinearColor DarkFg = Hex(TEXT("ECEAE4"));
+				InitBtn(DefaultBtn, Hex(TEXT("292924")), Hex(TEXT("34342E")), Hex(TEXT("1F1F1B")), Hex(TEXT("44443C")), DarkFg);
+				InitBtn(CyanBtn,    Hex(TEXT("C44B32")), Hex(TEXT("E85D3F")), Hex(TEXT("A83D27")), FLinearColor(Vermilion.R, Vermilion.G, Vermilion.B, 0.92f), OnAccent);
+				InitBtn(AmberBtn,   Hex(TEXT("B38A3B")), Hex(TEXT("D4A84F")), Hex(TEXT("96722E")), FLinearColor(Brass.R, Brass.G, Brass.B, 0.92f), OnAccent);
+				InitBtn(GreenBtn,   Hex(TEXT("376949")), Hex(TEXT("47845D")), Hex(TEXT("2A5238")), FLinearColor(Sage.R, Sage.G, Sage.B, 0.88f), OnAccent);
+				InitBtn(DangerBtn,  Hex(TEXT("7E2A27")), Hex(TEXT("A63632")), Hex(TEXT("61201D")), FLinearColor(Danger.R, Danger.G, Danger.B, 0.88f), OnAccent);
+				InitBtn(TabBtn,     Hex(TEXT("1B1B18"), 0.0f), Hex(TEXT("2C2C27"), 0.90f), Hex(TEXT("232320"), 1.0f), Hex(TEXT("383832"), 0.0f), DarkFg, 4.0f);
+				InitBtn(GhostBtn,   FLinearColor::Transparent, Hex(TEXT("2C2C27"), 0.85f), Hex(TEXT("1E1E1A"), 0.90f), FLinearColor::Transparent, DarkFg, 5.0f);
 			}
 		}
 	};
@@ -121,25 +130,25 @@ bool FUIForgeStyle::IsLightTheme()
 	return UIForgeStylePrivate::GbLightTheme;
 }
 
-FLinearColor FUIForgeStyle::BgDark()          { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("E9E6DE")) : UIForgeStylePrivate::Hex(TEXT("161614")); }
-FLinearColor FUIForgeStyle::PanelBg()         { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("F4F2EC")) : UIForgeStylePrivate::Hex(TEXT("1B1B18")); }
-FLinearColor FUIForgeStyle::CardBg()          { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("FFFFFF")) : UIForgeStylePrivate::Hex(TEXT("232320")); }
-FLinearColor FUIForgeStyle::CardHover()       { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("EFECE4")) : UIForgeStylePrivate::Hex(TEXT("2C2C27")); }
-FLinearColor FUIForgeStyle::BorderSteel()     { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("CFCAC0")) : UIForgeStylePrivate::Hex(TEXT("383832")); }
-FLinearColor FUIForgeStyle::AccentCyan()      { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("D94E32")) : UIForgeStylePrivate::Hex(TEXT("E85D3F")); }
+FLinearColor FUIForgeStyle::BgDark()          { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("CFCBC2")) : UIForgeStylePrivate::Hex(TEXT("161614")); }
+FLinearColor FUIForgeStyle::PanelBg()         { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("DBD7CE")) : UIForgeStylePrivate::Hex(TEXT("1B1B18")); }
+FLinearColor FUIForgeStyle::CardBg()          { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("E4E0D8")) : UIForgeStylePrivate::Hex(TEXT("232320")); }
+FLinearColor FUIForgeStyle::CardHover()       { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("EAE6DF")) : UIForgeStylePrivate::Hex(TEXT("2C2C27")); }
+FLinearColor FUIForgeStyle::BorderSteel()     { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("A9A397")) : UIForgeStylePrivate::Hex(TEXT("383832")); }
+FLinearColor FUIForgeStyle::AccentCyan()      { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("C4462D")) : UIForgeStylePrivate::Hex(TEXT("E85D3F")); }
 FLinearColor FUIForgeStyle::AccentPrimary()   { return AccentCyan(); }
-FLinearColor FUIForgeStyle::AccentAmber()     { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("B4842B")) : UIForgeStylePrivate::Hex(TEXT("D4A84F")); }
+FLinearColor FUIForgeStyle::AccentAmber()     { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("9B6F1F")) : UIForgeStylePrivate::Hex(TEXT("D4A84F")); }
 FLinearColor FUIForgeStyle::AccentSecondary() { return AccentAmber(); }
-FLinearColor FUIForgeStyle::StatusGreen()     { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("2E7D4F")) : UIForgeStylePrivate::Hex(TEXT("5FA777")); }
-FLinearColor FUIForgeStyle::StatusWarn()      { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("B87A14")) : UIForgeStylePrivate::Hex(TEXT("D99B3A")); }
-FLinearColor FUIForgeStyle::StatusDanger()    { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("C63732")) : UIForgeStylePrivate::Hex(TEXT("DC4C46")); }
-FLinearColor FUIForgeStyle::TextPrimary()     { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("1C1B18")) : UIForgeStylePrivate::Hex(TEXT("ECEAE4")); }
-FLinearColor FUIForgeStyle::TextMuted()       { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("656159")) : UIForgeStylePrivate::Hex(TEXT("9E9A90")); }
+FLinearColor FUIForgeStyle::StatusGreen()     { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("296E45")) : UIForgeStylePrivate::Hex(TEXT("5FA777")); }
+FLinearColor FUIForgeStyle::StatusWarn()      { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("9E670E")) : UIForgeStylePrivate::Hex(TEXT("D99B3A")); }
+FLinearColor FUIForgeStyle::StatusDanger()    { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("B0312C")) : UIForgeStylePrivate::Hex(TEXT("DC4C46")); }
+FLinearColor FUIForgeStyle::TextPrimary()     { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("1F1D1A")) : UIForgeStylePrivate::Hex(TEXT("ECEAE4")); }
+FLinearColor FUIForgeStyle::TextMuted()       { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("4E4A42")) : UIForgeStylePrivate::Hex(TEXT("9E9A90")); }
 FLinearColor FUIForgeStyle::TextOnAccent()    { return UIForgeStylePrivate::Hex(TEXT("FAF9F5")); }
 
-FLinearColor FUIForgeStyle::CanvasBackdrop()  { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("DCD8CE")) : UIForgeStylePrivate::Hex(TEXT("10100E")); }
-FLinearColor FUIForgeStyle::GridLineColor()   { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("CFCAC0"), 0.72f) : UIForgeStylePrivate::Hex(TEXT("383832"), 0.55f); }
-FLinearColor FUIForgeStyle::RulerBgColor()    { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("E3E0D7")) : UIForgeStylePrivate::Hex(TEXT("131311")); }
+FLinearColor FUIForgeStyle::CanvasBackdrop()  { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("BDB8AD")) : UIForgeStylePrivate::Hex(TEXT("10100E")); }
+FLinearColor FUIForgeStyle::GridLineColor()   { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("A9A397"), 0.72f) : UIForgeStylePrivate::Hex(TEXT("383832"), 0.55f); }
+FLinearColor FUIForgeStyle::RulerBgColor()    { return UIForgeStylePrivate::GbLightTheme ? UIForgeStylePrivate::Hex(TEXT("D2CEC4")) : UIForgeStylePrivate::Hex(TEXT("131311")); }
 FLinearColor FUIForgeStyle::GuideVColor()     { return AccentPrimary(); }
 FLinearColor FUIForgeStyle::GuideHColor()     { return AccentSecondary(); }
 
@@ -190,6 +199,7 @@ TSharedRef<SWidget> FUIForgeStyle::MakeCard(
 {
 	return SNew(SBorder)
 		.BorderImage(bHighlighted ? CardHighlightBrush() : CardBrush())
+		.ForegroundColor(FSlateColor(TextPrimary()))
 		.Padding(Padding)
 		[
 			Content
@@ -290,6 +300,33 @@ TSharedRef<SWidget> FUIForgeStyle::MakeDrawerTabButton(
 				.BorderBackgroundColor_Lambda([IsActive]()
 				{
 					return FSlateColor(IsActive.Get() ? AccentCyan() : FLinearColor::Transparent);
+				})
+			]
+		];
+}
+
+TSharedRef<SWidget> FUIForgeStyle::MakeInfoBadge(const FText& ToolTipText)
+{
+	return SNew(SBox)
+		.WidthOverride(16.0f)
+		.HeightOverride(16.0f)
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		.ToolTipText(ToolTipText)
+		[
+			SNew(SBorder)
+			.BorderImage(PillBrush())
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.Padding(FMargin(0.0f))
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(TEXT("i")))
+				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+				.Justification(ETextJustify::Center)
+				.ColorAndOpacity_Lambda([]()
+				{
+					return FSlateColor(TextMuted());
 				})
 			]
 		];

@@ -94,4 +94,7 @@ struct FUIForgeStyle
 		const FText& Label,
 		TAttribute<bool> IsActive,
 		FOnClicked OnClicked);
+
+	/** Compact 16x16 hover help badge ("i") displaying an actionable tooltip in both Dark and Light modes. */
+	static TSharedRef<SWidget> MakeInfoBadge(const FText& ToolTipText);
 };

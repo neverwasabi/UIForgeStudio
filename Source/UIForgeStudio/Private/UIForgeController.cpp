@@ -2099,6 +2099,7 @@ void UUIForgeController::CaptureBaseState(FUIForgeRegisteredWidget& Entry)
 			|| !FMath::IsNearlyEqual(Anchors.Minimum.Y, Anchors.Maximum.Y);
 		Entry.BaseCanvasPos = CanvasSlot->GetPosition();
 		Entry.BaseSize = CanvasSlot->GetSize();
+		Entry.bBaseAutoSize = CanvasSlot->GetAutoSize();
 	}
 
 	if (const USizeBox* SB = Entry.SizeBoxWidget.Get())
@@ -2214,6 +2215,7 @@ void UUIForgeController::RestoreBaseState(FUIForgeRegisteredWidget& Entry)
 		CanvasSlot->SetZOrder(Entry.BaseZOrder);
 		if (!Entry.bIsStretchedCanvas)
 		{
+			CanvasSlot->SetAutoSize(Entry.bBaseAutoSize);
 			CanvasSlot->SetPosition(Entry.BaseCanvasPos);
 			CanvasSlot->SetSize(Entry.BaseSize);
 		}
@@ -2337,9 +2339,11 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 				else
 				{
 					CanvasSlot->SetPosition(Entry.BaseCanvasPos + SafeOffset);
+					const bool bHasSizeOverride = (SafeSizeOverride.X > KINDA_SMALL_NUMBER || SafeSizeOverride.Y > KINDA_SMALL_NUMBER);
 					const FVector2D EffectiveSize(
 						SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : Entry.BaseSize.X,
 						SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : Entry.BaseSize.Y);
+					CanvasSlot->SetAutoSize(bHasSizeOverride ? false : Entry.bBaseAutoSize);
 					CanvasSlot->SetSize(EffectiveSize);
 				}
 			}
@@ -2348,9 +2352,11 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 				CanvasSlot->SetAnchors(Entry.BaseAnchors);
 				CanvasSlot->SetAlignment(Entry.BaseAlignment);
 				CanvasSlot->SetPosition(Entry.BaseCanvasPos + SafeOffset);
+				const bool bHasSizeOverride = (SafeSizeOverride.X > KINDA_SMALL_NUMBER || SafeSizeOverride.Y > KINDA_SMALL_NUMBER);
 				const FVector2D EffectiveSize(
 					SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : Entry.BaseSize.X,
 					SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : Entry.BaseSize.Y);
+				CanvasSlot->SetAutoSize(bHasSizeOverride ? false : Entry.bBaseAutoSize);
 				CanvasSlot->SetSize(EffectiveSize);
 			}
 

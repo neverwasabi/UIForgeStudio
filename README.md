@@ -10,8 +10,9 @@
 
 ## Highlights (v2.9.0)
 
-- **Dark / Light Studio Theme, Canvas Zoom/Pan & Clipping, and `Edit / Test` Click Mode**: Switch between dark and light studio workspaces, zoom/pan freely around the clipped 16:9 canvas, and toggle `Edit` (drag/select) vs `Test` (interactive hover/press) mode live.
-- **Adaptive Overlay & Aura FX (11 New Procedural `MD_UI` Shaders)**: Stack 11 pure-math, texture-free, aspect-aware overlay shaders under `/UIForgeStudio/Materials/Overlays/` (`M_UIF_AuraGlow`, `M_UIF_LightRays`, `M_UIF_FallingParticles`, `M_UIF_DiagonalSweep`, `M_UIF_RingPulse`, `M_UIF_RadialSegments`, `M_UIF_BlindWipe`, `M_UIF_WaveWarp`, `M_UIF_HalftoneShimmer`, `M_UIF_HexGridPulse`, `M_UIF_CheckerWipe`) with a unified parameter contract (`Color`, `Speed`, `Intensity`, `Opacity`, `Scale`, `Feather`, `AspectRatio`).
+- **Dark / Soft-Stone Light Studio Theme, Canvas Zoom/Pan & Clipping, and `Edit / Test` Click Mode**: Switch between Obsidian Dark and eye-friendly matte Soft-Stone Light modes, zoom/pan freely around the clipped 16:9 canvas, and toggle `Edit` (drag/select with 8 handles on images, buttons, text, bars, and containers) vs `Test` (interactive hover/press) mode live.
+- **Guided `PROJECTS`-First Onboarding, Screen Hierarchy & `i` Info Badges**: Left drawer opens directly on **`PROJECTS`** (`PROJECTS | ELEMENTS | ASSETS | PRESETS | AI`) with a dismissible `1 → 2 → 3` Start Guide, collapsed **`> DEMO THEMES (8)`** to avoid accidental overwrites, **`To Project…`** escape hatch for saving open screens under any `/Game/UI/<Project>/` folder, nested **Popup / Tooltip screen hierarchy** (`+Link`, `+ New Popup/Tooltip…`, `x` unlink), and plain-English **`i`** hover tooltips beside every major panel.
+- **Adaptive Overlay & Aura FX (11 New Procedural `MD_UI` Shaders) + Custom Preset Packs**: Stack 11 pure-math, texture-free, aspect-aware overlay shaders under `/UIForgeStudio/Materials/Overlays/` (`M_UIF_AuraGlow`, `M_UIF_LightRays`, `M_UIF_FallingParticles`, `M_UIF_DiagonalSweep`, `M_UIF_RingPulse`, `M_UIF_RadialSegments`, `M_UIF_BlindWipe`, `M_UIF_WaveWarp`, `M_UIF_HalftoneShimmer`, `M_UIF_HexGridPulse`, `M_UIF_CheckerWipe`) with a unified parameter contract (`Color`, `Speed`, `Intensity`, `Opacity`, `Scale`, `Feather`, `AspectRatio`), **Save / Export / Import Pack…** persistence (`Saved/UIForgeStudio/`), and **`Ask Agent +`** with 1-click **`Instant Generate`**.
 - **100% Paginated Asset Browser**: Browse every plugin and project sprite/material smoothly with responsive pagination across large asset libraries.
 
 - **Live 3-Pane Split Editor (`Window → Tools → UI Forge Live Studio`)**: Docked hierarchy / mode switcher, interactive 16:9 canvas viewport, and embedded live Inspector — edit any theme without pressing Play, or click **Open in UI Forge Live Studio** on any `DA_UIF_Theme_*` asset.
@@ -25,20 +26,20 @@
   - **5×2 Button State Matrix**: `Idle`, `Hovered`, `Pressed`, `Disabled`, and `Active` (+ Active Hovered / Pressed / Disabled) sprite and material overrides
 - **Motion FX Layers & `Ask Agent For More Animations`**: Stack up to 16 runtime FX layers (sheen sweeps, glow overlays, wave distortion, pulse/shake/orbit animations), apply quick presets, or request/register custom agent-authored `CustomMotionRecipe` presets right from the editor.
 - **Safe-Zone, Pseudo-Loc (+40%), Colorblind Sim & Pro UI Checklist**: Built-in `USafeZone` framing preview, `+40%` pseudo-localization stress testing, Brettel/Viénot colorblind simulation, and automated Pro UI Checklist validation.
-- **Loopback AI/MCP Bridge (`127.0.0.1:19880`)**: Local-only HTTP server (19 `/uiforge/v1/*` routes) + zero-dependency Python 3.10+ stdio MCP server (`MCP/uiforge_mcp_server.py`) with `FScopedTransaction` Undo support and safe **Dry-Run Batch** staging/commit/rollback.
+- **Loopback AI/MCP Bridge (`127.0.0.1:19880`)**: Local-only HTTP server (**22** `/uiforge/v1/*` routes, including motion + overlay preset queues), zero-dependency Python 3.10+ stdio MCP server (`MCP/uiforge_mcp_server.py`), and optional dual-queue watcher (`MCP/uiforge_motion_watcher.py`) with `FScopedTransaction` Undo support and safe **Dry-Run Batch** staging/commit/rollback.
 
 ---
 
 ## Clean Content Separation
 
-All shipped content (**450 assets total**) is self-contained inside `/UIForgeStudio/` with **zero `/Game/` hard dependencies** in the Runtime module and **zero game-specific screens** in open-source or Fab builds:
+All shipped content (**449 `.uasset` files** under `Content/` + `L_UIF_Showcase.umap`) is self-contained inside `/UIForgeStudio/` with **zero `/Game/` hard dependencies** in the Runtime module and **zero game-specific screens** in open-source or Fab builds:
 
 | Folder | Mount Path | Contents |
 | --- | --- | --- |
-| `Content/Materials/` | `/UIForgeStudio/Materials` | **39** `MD_UI` master shaders (`17` core + `11` procedural `Overlays/` + `11` themed masters), **74** `MI_UIF_*` instances, and **15** `MF_UI_*` pure-math functions |
+| `Content/Materials/` | `/UIForgeStudio/Materials` | **128** material assets (core `MD_UI` masters, **11** procedural pure-math `Overlays/`, `MI_UIF_*` instances, and `MF_UI_*` functions) |
 | `Content/Textures/` | `/UIForgeStudio/Textures` | **304** crisp `UserInterface2D` RGBA UI sprites, button states, badges, bars, and cards |
 | `Content/Templates/` | `/UIForgeStudio/Templates` | **8** assets: `4` `WBP_UIF_Template_*` & `4` `DA_UIF_Template_*` layouts (`ActionRPG_HUD`, `MainMenu`, `InventoryLoadout`, `VictoryLootModal`) |
-| `Content/Demo/` | `/UIForgeStudio/Demo` | **10** assets: interactive `WBP_UIF_Showcase`, `L_UIF_Showcase`, and `8` starter themes |
+| `Content/Demo/` | `/UIForgeStudio/Demo` | **9** `.uasset` files + `L_UIF_Showcase.umap`: interactive `WBP_UIF_Showcase` and `8` starter themes |
 
 ---
 
@@ -104,7 +105,7 @@ Enable the loopback-only bridge under **Edit → Project Settings → Plugins �
 ```
 
 ### Known Limitations
-- **Tested on Win64 Editor (UE 5.5)** with Win64 + Android (`arm64+x64`) standalone `RunUAT BuildPlugin` compilation; UE 5.7–5.9 compatibility builds are generated via `package_fab_release.ps1`.
+- **Locally verified on Win64 Editor (UE 5.5 & UE 5.9)** with `0` errors and `0` plugin compiler warnings across `UnrealEditor`, `UnrealGame Development`, and `UnrealGame Shipping`; `UE 5.6–5.8` are guarded via `ENGINE_MINOR_VERSION` macros and packaged for Fab cloud builds via `package_fab_release.ps1`.
 - **Local-dev bridge only:** The `127.0.0.1:19880` HTTP/MCP bridge is loopback-only inside the Editor module and is never compiled into shipping game builds.
 
 ---

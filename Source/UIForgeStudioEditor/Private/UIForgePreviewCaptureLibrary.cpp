@@ -28,6 +28,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionComment.h"
+#include "Runtime/Launch/Resources/Version.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -58,6 +59,24 @@
 
 namespace UIForgeCapturePrivate
 {
+	inline void SyncMissingWidgetGuids(UWidgetBlueprint* WBP)
+	{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 6
+		if (!IsValid(WBP) || !IsValid(WBP->WidgetTree)) { return; }
+		WBP->WidgetTree->ForEachWidget([WBP](UWidget* W)
+		{
+			if (IsValid(W))
+			{
+				const FName WidgetName = W->GetFName();
+				if (!WidgetName.IsNone() && !WBP->WidgetVariableNameToGuidMap.Contains(WidgetName))
+				{
+					WBP->OnVariableAdded(WidgetName);
+				}
+			}
+		});
+#endif
+	}
+
 	bool SanitizeOutputPNGPath(const FString& Path, FString& OutSafePath)
 	{
 		OutSafePath.Reset();
@@ -242,7 +261,11 @@ namespace UIForgeCapturePrivate
 					StaleObjects.Add(Obj);
 				}
 			},
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+			EGetObjectsFlags::None);
+#else
 			false);
+#endif
 
 		for (UObject* Obj : StaleObjects)
 		{
@@ -1536,6 +1559,7 @@ int32 UUIForgePreviewCaptureLibrary::PopulateWidgetBlueprintFromTheme(
 		Theme->OnThemeChanged.Broadcast(Theme);
 	}
 
+	UIForgeCapturePrivate::SyncMissingWidgetGuids(WidgetBP);
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBP);
 	FKismetEditorUtilities::CompileBlueprint(WidgetBP);
 	WidgetBP->MarkPackageDirty();

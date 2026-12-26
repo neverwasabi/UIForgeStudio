@@ -177,6 +177,26 @@ struct FUIForgeOverlayPresetInfo
 };
 
 /**
+ * Custom AI-generated or user-saved Overlay & Aura FX shader preset definition.
+ */
+struct FUIForgeCustomOverlayPreset
+{
+	FName PresetId;
+	FString DisplayName;
+	FString Description;
+	FString Prompt;
+	FString MaterialPath; // must start with /UIForgeStudio/Materials/Overlays/ or /UIForgeStudio/Materials/ or /Game/
+	FLinearColor Color = FLinearColor(1.0f, 0.82f, 0.35f, 1.0f);
+	FVector2D Padding = FVector2D(24.0f, 24.0f);
+	float Speed = 1.0f;
+	float Intensity = 1.0f;
+	float Opacity = 0.85f;
+	float Scale = 1.0f;
+	float Feather = 0.35f;
+	int32 ZOffset = -1; // -1 behind widget, +1 in front
+};
+
+/**
  * Genre starter pack card linking templates/demo themes in the Templates tab.
  */
 struct FUIForgeGenrePackInfo
@@ -244,8 +264,23 @@ struct FUIForgePresetCatalog
 	static bool DeleteCustomMotionPreset(FName PresetId, FString& OutError);
 	static bool ClearCustomMotionPresets(FString& OutError);
 	static bool ParseCustomMotionPresetsJson(const FString& JsonText, TArray<FUIForgeCustomMotionRecipe>& OutPresets, FString& OutError);
+	static FString SerializeCustomMotionPresetsJson(const TArray<FUIForgeCustomMotionRecipe>& Presets);
 	static FString BuildMotionAgentPrompt(const FString& UserRequest, int32 Count = 3);
+	static void GenerateLocalMotionPresets(const FString& UserPrompt, int32 Count, TArray<FUIForgeCustomMotionRecipe>& OutPresets);
 	static bool ApplyCustomMotionPresetToStyle(FUIForgeElementStyle& Style, const FUIForgeCustomMotionRecipe& Recipe);
+
+	// Custom Agent Overlay & Aura Presets (persisted at Saved/UIForgeStudio/CustomOverlayPresets.json)
+	static FString GetCustomOverlayPresetsFilePath();
+	static bool LoadCustomOverlayPresets(TArray<FUIForgeCustomOverlayPreset>& OutPresets);
+	static bool SaveCustomOverlayPresets(const TArray<FUIForgeCustomOverlayPreset>& Presets, FString& OutError);
+	static bool UpsertCustomOverlayPresets(const TArray<FUIForgeCustomOverlayPreset>& Incoming, int32& OutAdded, int32& OutUpdated, FString& OutError);
+	static bool DeleteCustomOverlayPreset(FName PresetId, FString& OutError);
+	static bool ClearCustomOverlayPresets(FString& OutError);
+	static bool ParseCustomOverlayPresetsJson(const FString& JsonText, TArray<FUIForgeCustomOverlayPreset>& OutPresets, FString& OutError);
+	static FString SerializeCustomOverlayPresetsJson(const TArray<FUIForgeCustomOverlayPreset>& Presets);
+	static FString BuildOverlayAgentPrompt(const FString& UserPrompt, int32 Count = 3);
+	static void GenerateLocalOverlayPresets(const FString& UserPrompt, int32 Count, TArray<FUIForgeCustomOverlayPreset>& OutPresets);
+	static bool ApplyCustomOverlayPresetToStyle(FUIForgeElementStyle& Style, const FUIForgeCustomOverlayPreset& Preset);
 
 	static FString MotionWaveToString(EUIForgeMotionWave Wave);
 	static bool StringToMotionWave(const FString& InStr, EUIForgeMotionWave& OutWave);

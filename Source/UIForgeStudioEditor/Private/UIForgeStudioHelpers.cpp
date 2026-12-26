@@ -32,6 +32,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Runtime/Launch/Resources/Version.h"
 #include "ScopedTransaction.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -291,6 +292,339 @@ namespace UIForgeHelpersPrivate
 			TermsArr.Add(MakeShared<FJsonValueObject>(TObj));
 		}
 		Obj->SetArrayField(TEXT("terms"), TermsArr);
+		return Obj;
+	}
+
+	float ClampFiniteFloat(double Value, float Fallback, float MinVal, float MaxVal)
+	{
+		const float FVal = static_cast<float>(Value);
+		if (!FMath::IsFinite(FVal))
+		{
+			return FMath::Clamp(Fallback, MinVal, MaxVal);
+		}
+		return FMath::Clamp(FVal, MinVal, MaxVal);
+	}
+
+	bool IsSafeOverlayMaterialPath(const FString& RawPath)
+	{
+		if (RawPath.IsEmpty() || RawPath.Len() > 512)
+		{
+			return false;
+		}
+		if (RawPath.Contains(TEXT("..")) || RawPath.Contains(TEXT("\\")) || RawPath.Contains(TEXT("//"))
+			|| RawPath.Contains(TEXT("/Engine/Transient")) || RawPath.EndsWith(TEXT("/")))
+		{
+			return false;
+		}
+		if (!RawPath.StartsWith(TEXT("/UIForgeStudio/")) && !RawPath.StartsWith(TEXT("/Game/")))
+		{
+			return false;
+		}
+
+		static const FString ForbiddenChars = TEXT(":?'\"#*; &=");
+		for (const TCHAR Ch : RawPath)
+		{
+			if (Ch < 0x20 || Ch == 0x7F || FChar::IsWhitespace(Ch))
+			{
+				return false;
+			}
+			int32 DummyIdx = INDEX_NONE;
+			if (ForbiddenChars.FindChar(Ch, DummyIdx))
+			{
+				return false;
+			}
+		}
+
+		TArray<FString> Segments;
+		RawPath.ParseIntoArray(Segments, TEXT("/"), true);
+		for (const FString& Seg : Segments)
+		{
+			if (FUIForgePresetCatalog::IsWindowsReservedName(Seg))
+			{
+				return false;
+			}
+		}
+
+		const int32 LastSlashIdx = RawPath.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+		const int32 DotIdx = RawPath.Find(TEXT("."), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+		if (DotIdx != INDEX_NONE)
+		{
+			if (DotIdx <= LastSlashIdx)
+			{
+				return false;
+			}
+			const FString PackagePart = RawPath.Left(DotIdx);
+			const FString AssetPart = RawPath.Mid(DotIdx + 1);
+			if (AssetPart.IsEmpty() || AssetPart.Contains(TEXT(".")))
+			{
+				return false;
+			}
+			if (!FPackageName::IsValidLongPackageName(PackagePart))
+			{
+				return false;
+			}
+			return AssetPart == FPackageName::GetLongPackageAssetName(PackagePart);
+		}
+
+		return FPackageName::IsValidLongPackageName(RawPath);
+	}
+
+	FString NormalizeOverlayObjectPath(const FString& AssetOrObjectPath)
+	{
+		const int32 LastSlashIdx = AssetOrObjectPath.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+		const int32 DotIdx = AssetOrObjectPath.Find(TEXT("."), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+		if (DotIdx != INDEX_NONE && DotIdx > LastSlashIdx)
+		{
+			return AssetOrObjectPath;
+		}
+		const FString AssetName = LastSlashIdx != INDEX_NONE ? AssetOrObjectPath.Mid(LastSlashIdx + 1) : AssetOrObjectPath;
+		return FString::Printf(TEXT("%s.%s"), *AssetOrObjectPath, *AssetName);
+	}
+
+	bool ParseJsonColorFlexible(const TSharedPtr<FJsonValue>& Val, FLinearColor& OutColor)
+	{
+		if (!Val.IsValid())
+		{
+			return false;
+		}
+		if (Val->Type == EJson::Object)
+		{
+			const TSharedPtr<FJsonObject>& Obj = Val->AsObject();
+			double R = OutColor.R, G = OutColor.G, B = OutColor.B, A = OutColor.A;
+			Obj->TryGetNumberField(TEXT("r"), R);
+			Obj->TryGetNumberField(TEXT("g"), G);
+			Obj->TryGetNumberField(TEXT("b"), B);
+			Obj->TryGetNumberField(TEXT("a"), A);
+			OutColor = FLinearColor(
+				ClampFiniteFloat(R, OutColor.R, 0.0f, 10.0f),
+				ClampFiniteFloat(G, OutColor.G, 0.0f, 10.0f),
+				ClampFiniteFloat(B, OutColor.B, 0.0f, 10.0f),
+				ClampFiniteFloat(A, OutColor.A, 0.0f, 1.0f));
+			return true;
+		}
+		if (Val->Type == EJson::Array)
+		{
+			const TArray<TSharedPtr<FJsonValue>>& Arr = Val->AsArray();
+			if (Arr.Num() >= 3)
+			{
+				double R = OutColor.R, G = OutColor.G, B = OutColor.B, A = OutColor.A;
+				if (Arr[0].IsValid()) { Arr[0]->TryGetNumber(R); }
+				if (Arr[1].IsValid()) { Arr[1]->TryGetNumber(G); }
+				if (Arr[2].IsValid()) { Arr[2]->TryGetNumber(B); }
+				if (Arr.Num() >= 4 && Arr[3].IsValid()) { Arr[3]->TryGetNumber(A); }
+				OutColor = FLinearColor(
+					ClampFiniteFloat(R, OutColor.R, 0.0f, 10.0f),
+					ClampFiniteFloat(G, OutColor.G, 0.0f, 10.0f),
+					ClampFiniteFloat(B, OutColor.B, 0.0f, 10.0f),
+					ClampFiniteFloat(A, OutColor.A, 0.0f, 1.0f));
+				return true;
+			}
+		}
+		if (Val->Type == EJson::String)
+		{
+			FString Hex = Val->AsString().TrimStartAndEnd();
+			if (Hex.StartsWith(TEXT("#")))
+			{
+				Hex.RightChopInline(1);
+			}
+			const int32 HexLen = Hex.Len();
+			if (HexLen == 3 || HexLen == 4 || HexLen == 6 || HexLen == 8)
+			{
+				bool bAllHex = true;
+				for (const TCHAR Ch : Hex)
+				{
+					if (!FChar::IsHexDigit(Ch))
+					{
+						bAllHex = false;
+						break;
+					}
+				}
+				if (bAllHex)
+				{
+					OutColor = FLinearColor::FromSRGBColor(FColor::FromHex(Hex));
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool ParseJsonVec2Flexible(const TSharedPtr<FJsonValue>& Val, FVector2D& OutVec, float MinVal, float MaxVal)
+	{
+		if (!Val.IsValid())
+		{
+			return false;
+		}
+		if (Val->Type == EJson::Number)
+		{
+			const float Uniform = ClampFiniteFloat(Val->AsNumber(), OutVec.X, MinVal, MaxVal);
+			OutVec = FVector2D(Uniform, Uniform);
+			return true;
+		}
+		if (Val->Type == EJson::Object)
+		{
+			const TSharedPtr<FJsonObject>& Obj = Val->AsObject();
+			double X = OutVec.X, Y = OutVec.Y;
+			Obj->TryGetNumberField(TEXT("x"), X);
+			Obj->TryGetNumberField(TEXT("y"), Y);
+			OutVec = FVector2D(
+				ClampFiniteFloat(X, OutVec.X, MinVal, MaxVal),
+				ClampFiniteFloat(Y, OutVec.Y, MinVal, MaxVal));
+			return true;
+		}
+		if (Val->Type == EJson::Array)
+		{
+			const TArray<TSharedPtr<FJsonValue>>& Arr = Val->AsArray();
+			if (Arr.Num() >= 2)
+			{
+				double X = OutVec.X, Y = OutVec.Y;
+				if (Arr[0].IsValid()) { Arr[0]->TryGetNumber(X); }
+				if (Arr[1].IsValid()) { Arr[1]->TryGetNumber(Y); }
+				OutVec = FVector2D(
+					ClampFiniteFloat(X, OutVec.X, MinVal, MaxVal),
+					ClampFiniteFloat(Y, OutVec.Y, MinVal, MaxVal));
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool ParseSingleOverlayPreset(const TSharedPtr<FJsonObject>& Obj, FUIForgeCustomOverlayPreset& OutPreset, FString& OutError)
+	{
+		if (!Obj.IsValid())
+		{
+			OutError = TEXT("Overlay preset entry must be a JSON object.");
+			return false;
+		}
+
+		FString RawId;
+		if (!Obj->TryGetStringField(TEXT("preset_id"), RawId))
+		{
+			Obj->TryGetStringField(TEXT("PresetId"), RawId);
+		}
+		if (RawId.IsEmpty())
+		{
+			Obj->TryGetStringField(TEXT("id"), RawId);
+		}
+		const FString SafeId = FUIForgePresetCatalog::SanitizeSafePackageName(RawId, TEXT(""));
+		if (SafeId.IsEmpty())
+		{
+			OutError = TEXT("Overlay preset is missing a valid 'preset_id' / 'id'.");
+			return false;
+		}
+		OutPreset.PresetId = FName(*SafeId);
+
+		if (!Obj->TryGetStringField(TEXT("display_name"), OutPreset.DisplayName))
+		{
+			if (!Obj->TryGetStringField(TEXT("DisplayName"), OutPreset.DisplayName))
+			{
+				Obj->TryGetStringField(TEXT("name"), OutPreset.DisplayName);
+			}
+		}
+		if (OutPreset.DisplayName.IsEmpty())
+		{
+			OutPreset.DisplayName = SafeId;
+		}
+		OutPreset.DisplayName = OutPreset.DisplayName.Left(64);
+
+		if (!Obj->TryGetStringField(TEXT("description"), OutPreset.Description))
+		{
+			Obj->TryGetStringField(TEXT("Description"), OutPreset.Description);
+		}
+		OutPreset.Description = OutPreset.Description.Left(256);
+
+		if (!Obj->TryGetStringField(TEXT("prompt"), OutPreset.Prompt))
+		{
+			Obj->TryGetStringField(TEXT("Prompt"), OutPreset.Prompt);
+		}
+		OutPreset.Prompt = OutPreset.Prompt.Left(512);
+
+		FString RawMatPath;
+		if (!Obj->TryGetStringField(TEXT("material_path"), RawMatPath))
+		{
+			if (!Obj->TryGetStringField(TEXT("MaterialPath"), RawMatPath))
+			{
+				Obj->TryGetStringField(TEXT("material"), RawMatPath);
+			}
+		}
+		RawMatPath = RawMatPath.TrimStartAndEnd();
+		if (!IsSafeOverlayMaterialPath(RawMatPath))
+		{
+			OutError = FString::Printf(TEXT("Overlay preset '%s' has missing or unsafe 'material_path': '%s'."), *SafeId, *RawMatPath);
+			return false;
+		}
+		OutPreset.MaterialPath = NormalizeOverlayObjectPath(RawMatPath);
+
+		const TSharedPtr<FJsonValue> ColorVal = Obj->HasField(TEXT("color")) ? Obj->TryGetField(TEXT("color")) : Obj->TryGetField(TEXT("Color"));
+		if (ColorVal.IsValid() && !ParseJsonColorFlexible(ColorVal, OutPreset.Color))
+		{
+			OutError = FString::Printf(TEXT("Overlay preset '%s' has invalid 'color'; expected {r,g,b,a}, [r,g,b(,a)], or #RRGGBB(AA)."), *SafeId);
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue> PadVal = Obj->HasField(TEXT("padding")) ? Obj->TryGetField(TEXT("padding")) : Obj->TryGetField(TEXT("Padding"));
+		if (PadVal.IsValid() && !ParseJsonVec2Flexible(PadVal, OutPreset.Padding, 0.0f, 512.0f))
+		{
+			OutError = FString::Printf(TEXT("Overlay preset '%s' has invalid 'padding'; expected number, [x,y], or {x,y}."), *SafeId);
+			return false;
+		}
+
+		double NumVal = 0.0;
+		if (Obj->TryGetNumberField(TEXT("speed"), NumVal) || Obj->TryGetNumberField(TEXT("Speed"), NumVal))
+		{
+			OutPreset.Speed = ClampFiniteFloat(NumVal, OutPreset.Speed, 0.0f, 8.0f);
+		}
+		if (Obj->TryGetNumberField(TEXT("intensity"), NumVal) || Obj->TryGetNumberField(TEXT("Intensity"), NumVal))
+		{
+			OutPreset.Intensity = ClampFiniteFloat(NumVal, OutPreset.Intensity, 0.0f, 5.0f);
+		}
+		if (Obj->TryGetNumberField(TEXT("opacity"), NumVal) || Obj->TryGetNumberField(TEXT("Opacity"), NumVal))
+		{
+			OutPreset.Opacity = ClampFiniteFloat(NumVal, OutPreset.Opacity, 0.0f, 1.0f);
+		}
+		if (Obj->TryGetNumberField(TEXT("scale"), NumVal) || Obj->TryGetNumberField(TEXT("Scale"), NumVal))
+		{
+			OutPreset.Scale = ClampFiniteFloat(NumVal, OutPreset.Scale, 0.1f, 8.0f);
+		}
+		if (Obj->TryGetNumberField(TEXT("feather"), NumVal) || Obj->TryGetNumberField(TEXT("Feather"), NumVal))
+		{
+			OutPreset.Feather = ClampFiniteFloat(NumVal, OutPreset.Feather, 0.0f, 1.0f);
+		}
+		if (Obj->TryGetNumberField(TEXT("z_offset"), NumVal) || Obj->TryGetNumberField(TEXT("ZOffset"), NumVal))
+		{
+			OutPreset.ZOffset = FMath::Clamp(FMath::RoundToInt(ClampFiniteFloat(NumVal, static_cast<float>(OutPreset.ZOffset), -10.0f, 10.0f)), -10, 10);
+		}
+
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> OverlayPresetToJsonObject(const FUIForgeCustomOverlayPreset& Preset)
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetStringField(TEXT("preset_id"), Preset.PresetId.ToString());
+		Obj->SetStringField(TEXT("display_name"), Preset.DisplayName);
+		Obj->SetStringField(TEXT("description"), Preset.Description);
+		Obj->SetStringField(TEXT("prompt"), Preset.Prompt);
+		Obj->SetStringField(TEXT("material_path"), Preset.MaterialPath);
+
+		TSharedPtr<FJsonObject> ColObj = MakeShared<FJsonObject>();
+		ColObj->SetNumberField(TEXT("r"), Preset.Color.R);
+		ColObj->SetNumberField(TEXT("g"), Preset.Color.G);
+		ColObj->SetNumberField(TEXT("b"), Preset.Color.B);
+		ColObj->SetNumberField(TEXT("a"), Preset.Color.A);
+		Obj->SetObjectField(TEXT("color"), ColObj);
+
+		TSharedPtr<FJsonObject> PadObj = MakeShared<FJsonObject>();
+		PadObj->SetNumberField(TEXT("x"), Preset.Padding.X);
+		PadObj->SetNumberField(TEXT("y"), Preset.Padding.Y);
+		Obj->SetObjectField(TEXT("padding"), PadObj);
+
+		Obj->SetNumberField(TEXT("speed"), Preset.Speed);
+		Obj->SetNumberField(TEXT("intensity"), Preset.Intensity);
+		Obj->SetNumberField(TEXT("opacity"), Preset.Opacity);
+		Obj->SetNumberField(TEXT("scale"), Preset.Scale);
+		Obj->SetNumberField(TEXT("feather"), Preset.Feather);
+		Obj->SetNumberField(TEXT("z_offset"), Preset.ZOffset);
 		return Obj;
 	}
 
@@ -985,6 +1319,19 @@ bool FUIForgeProChecklistAnalyzer::WrapWidgetBlueprintRootInSafeZone(UWidgetBlue
 		SZSlot->SetHorizontalAlignment(HAlign_Fill);
 		SZSlot->SetVerticalAlignment(VAlign_Fill);
 	}
+
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 6
+	if (IsValid(WidgetBP->WidgetTree))
+	{
+		WidgetBP->WidgetTree->ForEachWidget([WidgetBP](UWidget* W)
+		{
+			if (IsValid(W) && !W->GetFName().IsNone() && !WidgetBP->WidgetVariableNameToGuidMap.Contains(W->GetFName()))
+			{
+				WidgetBP->OnVariableAdded(W->GetFName());
+			}
+		});
+	}
+#endif
 
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBP);
 	FKismetEditorUtilities::CompileBlueprint(WidgetBP);
@@ -1718,7 +2065,7 @@ bool FUIForgePresetCatalog::LoadCustomMotionPresets(TArray<FUIForgeCustomMotionR
 	return ParseCustomMotionPresetsJson(JsonText, OutPresets, ParseErr);
 }
 
-bool FUIForgePresetCatalog::SaveCustomMotionPresets(const TArray<FUIForgeCustomMotionRecipe>& Presets, FString& OutError)
+FString FUIForgePresetCatalog::SerializeCustomMotionPresetsJson(const TArray<FUIForgeCustomMotionRecipe>& Presets)
 {
 	TSharedPtr<FJsonObject> RootObj = MakeShared<FJsonObject>();
 	RootObj->SetStringField(TEXT("version"), TEXT("2.9.0"));
@@ -1737,6 +2084,16 @@ bool FUIForgePresetCatalog::SaveCustomMotionPresets(const TArray<FUIForgeCustomM
 	FString OutText;
 	TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutText);
 	if (!FJsonSerializer::Serialize(RootObj.ToSharedRef(), Writer))
+	{
+		return FString();
+	}
+	return OutText;
+}
+
+bool FUIForgePresetCatalog::SaveCustomMotionPresets(const TArray<FUIForgeCustomMotionRecipe>& Presets, FString& OutError)
+{
+	const FString OutText = SerializeCustomMotionPresetsJson(Presets);
+	if (OutText.IsEmpty())
 	{
 		OutError = TEXT("Failed to serialize custom motion presets JSON.");
 		return false;
@@ -1882,6 +2239,308 @@ FString FUIForgePresetCatalog::BuildMotionAgentPrompt(const FString& UserRequest
 		*SafeReq.Replace(TEXT("\""), TEXT("'")));
 }
 
+void FUIForgePresetCatalog::GenerateLocalMotionPresets(const FString& UserPrompt, int32 Count, TArray<FUIForgeCustomMotionRecipe>& OutPresets)
+{
+	OutPresets.Reset();
+	const int32 SafeCount = FMath::Clamp(Count, 1, 12);
+	const FString TrimmedPrompt = UserPrompt.TrimStartAndEnd().Left(512);
+	const FString EffectivePrompt = TrimmedPrompt.IsEmpty() ? TEXT("trendy UI motion") : TrimmedPrompt;
+	const FString Lower = EffectivePrompt.ToLower();
+
+	auto MakeTerm = [](EUIForgeMotionChannel Channel, EUIForgeMotionWave Wave, float Freq, float Amp, float Phase, float Decay) -> FUIForgeCustomMotionTerm
+	{
+		FUIForgeCustomMotionTerm Term;
+		Term.Channel = Channel;
+		Term.Wave = Wave;
+		Term.Freq = FMath::IsFinite(Freq) ? FMath::Clamp(Freq, 0.0f, 20.0f) : 1.0f;
+		Term.Amp = UIForgeHelpersPrivate::ClampTermAmpForChannel(Channel, Amp);
+		Term.Phase = FMath::IsFinite(Phase) ? FMath::Clamp(Phase, -100.0f, 100.0f) : 0.0f;
+		Term.Decay = FMath::IsFinite(Decay) ? FMath::Clamp(Decay, 0.0f, 20.0f) : 0.0f;
+		return Term;
+	};
+
+	auto ContainsAny = [&Lower](const TCHAR* const* Keywords, int32 NumKeywords) -> bool
+	{
+		for (int32 i = 0; i < NumKeywords; ++i)
+		{
+			if (Lower.Contains(Keywords[i], ESearchCase::CaseSensitive))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	struct FArchetype
+	{
+		const TCHAR* Slug;
+		const TCHAR* BaseName;
+		const TCHAR* Desc;
+		float BaseCycleSec;
+		TArray<FUIForgeCustomMotionTerm> Terms;
+	};
+
+	TArray<FArchetype> Archetypes;
+	Archetypes.Reserve(9);
+
+	// 0: Flag / Wind / Cloth / Banner / Ribbon
+	Archetypes.Add({
+		TEXT("FlagWind"),
+		TEXT("Flag in Wind"),
+		TEXT("Multi-harmonic cloth wave ripple with subtle tilt and lift"),
+		2.8f,
+		{
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Sin, 1.0f,  4.2f, 0.0f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Cos, 2.0f,  1.8f, 0.9f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::Sin, 1.0f,  5.5f, 0.4f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Sin, 2.0f,  2.8f, 1.2f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::Cos, 2.0f,  0.025f, 0.3f, 0.0f)
+		}
+	});
+
+	// 1: Jelly / Squash / Elastic / Spring / Rubber
+	Archetypes.Add({
+		TEXT("JellySquash"),
+		TEXT("Jelly Squash"),
+		TEXT("Counter-phase elastic squash and stretch wobble"),
+		1.6f,
+		{
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::Sin, 2.0f,  0.095f, 0.0f,    0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::Sin, 2.0f, -0.09f,  0.22f,   0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::AbsSin, 1.0f, -3.5f, 0.0f,   0.0f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Sin, 1.0f,  2.2f,  0.6f,    0.0f)
+		}
+	});
+
+	// 2: Bounce / Pop / Hop / Jump
+	Archetypes.Add({
+		TEXT("PlayfulHop"),
+		TEXT("Playful Hop"),
+		TEXT("Crisp upward hop with anticipation pop"),
+		1.4f,
+		{
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::AbsSin,     1.0f, -11.0f, 0.0f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::PulseDecay, 1.0f,   0.09f, 0.0f, 2.4f),
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::PulseDecay, 1.0f,  -0.055f, 0.0f, 2.4f)
+		}
+	});
+
+	// 3: Glitch / Cyber / Neon / Flicker / Corrupt
+	Archetypes.Add({
+		TEXT("NeonGlitch"),
+		TEXT("Neon Glitch"),
+		TEXT("Stepped micro-jitter with quick neon opacity flicker"),
+		1.5f,
+		{
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::NoiseStep,  4.0f,   6.0f,  0.1f, 0.6f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::NoiseStep,  3.0f,   2.4f,  1.3f, 0.9f),
+			MakeTerm(EUIForgeMotionChannel::Opacity,    EUIForgeMotionWave::NoiseStep,  5.0f,  -0.28f, 0.4f, 0.8f),
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::PulseDecay, 2.0f,   0.045f, 0.0f, 3.0f)
+		}
+	});
+
+	// 4: Shake / Jitter / Rumble / Quake / Hit
+	Archetypes.Add({
+		TEXT("ImpactShake"),
+		TEXT("Impact Shake"),
+		TEXT("Decaying horizontal rumble and rotational tremor"),
+		1.35f,
+		{
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::Sin,        7.0f,  8.5f,  0.0f, 2.8f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Cos,        9.0f,  3.2f,  0.7f, 3.2f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::NoiseStep,  6.0f,  3.8f,  0.2f, 2.9f)
+		}
+	});
+
+	// 5: Punch / Slam / Impact / Kick / Recoil
+	Archetypes.Add({
+		TEXT("PunchRecoil"),
+		TEXT("Punch Recoil"),
+		TEXT("Snappy scale punch with damped recoil kickback"),
+		1.25f,
+		{
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::PulseDecay, 1.0f,  0.14f,  0.0f, 3.6f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::PulseDecay, 1.0f,  0.12f,  0.05f, 3.6f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::PulseDecay, 1.0f, -7.0f,   0.0f, 3.2f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Sin,        3.0f,  4.2f,   0.0f, 3.8f)
+		}
+	});
+
+	// 6: Float / Hover / Levitate / Bob / Cloud / Drift
+	Archetypes.Add({
+		TEXT("CloudDrift"),
+		TEXT("Cloud Drift"),
+		TEXT("Weightless vertical hover with gentle lateral drift"),
+		3.6f,
+		{
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Sin, 1.0f,  7.0f,  0.0f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::Cos, 0.5f,  3.5f,  0.5f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Sin, 0.5f,  1.6f,  1.1f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::Sin, 1.0f,  0.018f, 0.8f, 0.0f)
+		}
+	});
+
+	// 7: Sway / Pendulum / Swing / Rock / Tilt
+	Archetypes.Add({
+		TEXT("PendulumSway"),
+		TEXT("Pendulum Sway"),
+		TEXT("Balanced pendulum swing synced to arc translation"),
+		2.6f,
+		{
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Sin, 1.0f,  6.5f,  0.0f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::Sin, 1.0f,  6.0f,  0.0f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Cos, 2.0f,  2.2f,  0.0f, 0.0f)
+		}
+	});
+
+	// 8: Pulse / Heart / Beat / Breath / Glow / Coin / Loot / Card
+	Archetypes.Add({
+		TEXT("LootPulse"),
+		TEXT("Loot Pulse"),
+		TEXT("Rhythmic shimmer pulse with radiant breathing lift"),
+		2.0f,
+		{
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::AbsSin,     1.0f,  0.06f,  0.0f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::AbsSin,     1.0f,  0.06f,  0.0f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::Opacity,    EUIForgeMotionWave::Sin,        2.0f, -0.10f,  0.5f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Sin,        1.0f, -3.0f,   0.2f, 0.0f)
+		}
+	});
+
+	TArray<int32> OrderedIndices;
+	static const TCHAR* const FlagKws[]   = { TEXT("flag"), TEXT("wind"), TEXT("cloth"), TEXT("banner"), TEXT("ribbon") };
+	static const TCHAR* const JellyKws[]  = { TEXT("jelly"), TEXT("squash"), TEXT("elastic"), TEXT("spring"), TEXT("rubber") };
+	static const TCHAR* const BounceKws[] = { TEXT("bounce"), TEXT("pop"), TEXT("hop"), TEXT("jump") };
+	static const TCHAR* const GlitchKws[] = { TEXT("glitch"), TEXT("cyber"), TEXT("neon"), TEXT("flicker"), TEXT("corrupt") };
+	static const TCHAR* const ShakeKws[]  = { TEXT("shake"), TEXT("jitter"), TEXT("rumble"), TEXT("quake"), TEXT("hit") };
+	static const TCHAR* const PunchKws[]  = { TEXT("punch"), TEXT("slam"), TEXT("impact"), TEXT("kick"), TEXT("recoil") };
+	static const TCHAR* const FloatKws[]  = { TEXT("float"), TEXT("hover"), TEXT("levitate"), TEXT("bob"), TEXT("cloud"), TEXT("drift") };
+	static const TCHAR* const SwayKws[]   = { TEXT("sway"), TEXT("pendulum"), TEXT("swing"), TEXT("rock"), TEXT("tilt") };
+	static const TCHAR* const PulseKws[]  = { TEXT("pulse"), TEXT("heart"), TEXT("beat"), TEXT("breath"), TEXT("glow"), TEXT("coin"), TEXT("loot"), TEXT("card") };
+
+	if (ContainsAny(FlagKws, UE_ARRAY_COUNT(FlagKws)))     { OrderedIndices.AddUnique(0); }
+	if (ContainsAny(JellyKws, UE_ARRAY_COUNT(JellyKws)))   { OrderedIndices.AddUnique(1); }
+	if (ContainsAny(BounceKws, UE_ARRAY_COUNT(BounceKws))) { OrderedIndices.AddUnique(2); }
+	if (ContainsAny(GlitchKws, UE_ARRAY_COUNT(GlitchKws))) { OrderedIndices.AddUnique(3); }
+	if (ContainsAny(ShakeKws, UE_ARRAY_COUNT(ShakeKws)))   { OrderedIndices.AddUnique(4); }
+	if (ContainsAny(PunchKws, UE_ARRAY_COUNT(PunchKws)))   { OrderedIndices.AddUnique(5); }
+	if (ContainsAny(FloatKws, UE_ARRAY_COUNT(FloatKws)))   { OrderedIndices.AddUnique(6); }
+	if (ContainsAny(SwayKws, UE_ARRAY_COUNT(SwayKws)))     { OrderedIndices.AddUnique(7); }
+	if (ContainsAny(PulseKws, UE_ARRAY_COUNT(PulseKws)))   { OrderedIndices.AddUnique(8); }
+
+	const uint32 PromptHash = GetTypeHash(Lower);
+	const int32 MatchedCount = OrderedIndices.Num();
+	const int32 StartOffset = static_cast<int32>(PromptHash % static_cast<uint32>(Archetypes.Num()));
+	for (int32 i = 0; i < Archetypes.Num(); ++i)
+	{
+		OrderedIndices.AddUnique((StartOffset + i) % Archetypes.Num());
+	}
+
+	static const TCHAR* VariantTags[] = {
+		TEXT("Classic"),
+		TEXT("Brisk"),
+		TEXT("Bold"),
+		TEXT("Velvet"),
+		TEXT("Snap"),
+		TEXT("Echo")
+	};
+	static const float CycleScales[] = { 1.0f, 0.78f, 1.24f, 0.65f, 1.38f, 0.88f };
+	static const float AmpScales[]   = { 1.0f, 0.72f, 1.28f, 0.85f, 1.15f, 0.62f };
+
+	const FString HashHex = FString::Printf(TEXT("%04x"), PromptHash & 0xFFFFu);
+	TSet<FName> UsedIds;
+
+	OutPresets.Reserve(SafeCount);
+	for (int32 Idx = 0; Idx < SafeCount; ++Idx)
+	{
+		// When user asked for a specific keyword match and multiple variants,
+		// first emit all matched archetypes, then cycle distinct remaining archetypes before repeating with harmonic variations.
+		const int32 ArchetypeIdx = (MatchedCount > 0 && Idx < MatchedCount)
+			? OrderedIndices[Idx]
+			: (MatchedCount == 1 && Idx < 4)
+				? OrderedIndices[0]
+				: OrderedIndices[Idx % OrderedIndices.Num()];
+
+		const FArchetype& Arch = Archetypes[ArchetypeIdx];
+		const int32 VariantIdx = (MatchedCount == 1 && Idx < 4)
+			? Idx
+			: (Idx / OrderedIndices.Num());
+
+		const float CycleScale = CycleScales[(VariantIdx + (MatchedCount == 1 ? 0 : (Idx % 3))) % UE_ARRAY_COUNT(CycleScales)];
+		const float AmpScale = AmpScales[(VariantIdx + (Idx % 4)) % UE_ARRAY_COUNT(AmpScales)];
+		const float PhaseShift = 0.37f * static_cast<float>(Idx);
+
+		// Strict ASCII alphanumeric/underscore PresetId.
+		FString IdStr;
+		if (VariantIdx == 0 && Idx < 1)
+		{
+			IdStr = FString::Printf(TEXT("Local_%s_%s"), Arch.Slug, *HashHex);
+		}
+		else
+		{
+			IdStr = FString::Printf(TEXT("Local_%s_%s_%d"), Arch.Slug, *HashHex, Idx + 1);
+		}
+		if (UsedIds.Contains(FName(*IdStr)))
+		{
+			IdStr = FString::Printf(TEXT("Local_%s_%s_%02d"), Arch.Slug, *HashHex, Idx + 10);
+		}
+
+		FUIForgeCustomMotionRecipe Recipe;
+		Recipe.PresetId = FName(*IdStr);
+		UsedIds.Add(Recipe.PresetId);
+
+		if (Idx == 0 && VariantIdx == 0)
+		{
+			Recipe.DisplayName = FString(Arch.BaseName).Left(64);
+		}
+		else
+		{
+			const TCHAR* Tag = VariantTags[Idx % UE_ARRAY_COUNT(VariantTags)];
+			Recipe.DisplayName = FString::Printf(TEXT("%s %s"), Tag, Arch.BaseName).Left(64);
+		}
+		Recipe.Description = FString(Arch.Desc).Left(256);
+		Recipe.Prompt = EffectivePrompt;
+		Recipe.CycleSec = FMath::Clamp(Arch.BaseCycleSec * CycleScale, 0.25f, 30.0f);
+
+		Recipe.Terms.Reserve(Arch.Terms.Num() + 1);
+		for (int32 t = 0; t < Arch.Terms.Num(); ++t)
+		{
+			FUIForgeCustomMotionTerm Term = Arch.Terms[t];
+			// Slightly vary frequency/wave for repeated variants so each recipe feels distinct.
+			if (VariantIdx > 0 && t == 0)
+			{
+				Term.Freq = FMath::Clamp(Term.Freq + (VariantIdx % 2 == 0 ? 0.5f : 1.0f), 0.25f, 20.0f);
+			}
+			else if (Idx > 0 && t == 1 && VariantIdx > 0)
+			{
+				Term.Wave = (Term.Wave == EUIForgeMotionWave::Sin) ? EUIForgeMotionWave::Cos : Term.Wave;
+			}
+			Term.Amp = UIForgeHelpersPrivate::ClampTermAmpForChannel(Term.Channel, Term.Amp * AmpScale);
+			Term.Phase = FMath::Clamp(Term.Phase + PhaseShift * static_cast<float>((t % 2 == 0) ? 1 : -1), -100.0f, 100.0f);
+			Recipe.Terms.Add(Term);
+		}
+
+		// Add a tasteful secondary harmonic term on non-primary presets for extra personality.
+		if (Idx > 0 && Recipe.Terms.Num() < 32)
+		{
+			if (Idx % 3 == 1)
+			{
+				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::RotateDeg, EUIForgeMotionWave::Sin, 1.0f, 1.2f + 0.5f * static_cast<float>(Idx % 3), PhaseShift, 0.0f));
+			}
+			else if (Idx % 3 == 2)
+			{
+				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::ScaleX, EUIForgeMotionWave::Cos, 2.0f, 0.022f, PhaseShift * 0.5f, 0.0f));
+			}
+			else
+			{
+				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::Opacity, EUIForgeMotionWave::Sin, 1.0f, -0.07f, PhaseShift, 0.0f));
+			}
+		}
+
+		OutPresets.Add(MoveTemp(Recipe));
+	}
+}
+
 bool FUIForgePresetCatalog::ApplyCustomMotionPresetToStyle(FUIForgeElementStyle& Style, const FUIForgeCustomMotionRecipe& Recipe)
 {
 	if (Recipe.PresetId.IsNone() || Recipe.Terms.Num() == 0)
@@ -1917,6 +2576,546 @@ bool FUIForgePresetCatalog::ApplyCustomMotionPresetToStyle(FUIForgeElementStyle&
 	{
 		UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, NewLayer);
 	}
+	return true;
+}
+
+// ============================================================================
+// Custom Agent Overlay & Aura Presets
+// ============================================================================
+
+FString FUIForgePresetCatalog::GetCustomOverlayPresetsFilePath()
+{
+	return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UIForgeStudio"), TEXT("CustomOverlayPresets.json"));
+}
+
+bool FUIForgePresetCatalog::ParseCustomOverlayPresetsJson(const FString& JsonText, TArray<FUIForgeCustomOverlayPreset>& OutPresets, FString& OutError)
+{
+	OutPresets.Reset();
+	constexpr int32 MaxCustomOverlayJsonChars = 1024 * 1024;
+	if (JsonText.Len() > MaxCustomOverlayJsonChars)
+	{
+		OutError = FString::Printf(TEXT("JSON input exceeds maximum size of %d bytes/chars."), MaxCustomOverlayJsonChars);
+		return false;
+	}
+
+	const FString Trimmed = JsonText.TrimStartAndEnd();
+	if (Trimmed.IsEmpty())
+	{
+		OutError = TEXT("JSON input is empty.");
+		return false;
+	}
+
+	TArray<TSharedPtr<FJsonValue>> CandidateObjects;
+	if (Trimmed.StartsWith(TEXT("[")))
+	{
+		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Trimmed);
+		if (!FJsonSerializer::Deserialize(Reader, CandidateObjects))
+		{
+			OutError = TEXT("Malformed JSON array.");
+			return false;
+		}
+	}
+	else
+	{
+		TSharedPtr<FJsonObject> RootObj;
+		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Trimmed);
+		if (!FJsonSerializer::Deserialize(Reader, RootObj) || !RootObj.IsValid())
+		{
+			OutError = TEXT("Malformed JSON object.");
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* PresetsArr = nullptr;
+		if (RootObj->TryGetArrayField(TEXT("presets"), PresetsArr) && PresetsArr)
+		{
+			CandidateObjects = *PresetsArr;
+		}
+		else
+		{
+			CandidateObjects.Add(MakeShared<FJsonValueObject>(RootObj));
+		}
+	}
+
+	if (CandidateObjects.Num() == 0)
+	{
+		OutError = TEXT("No overlay preset objects found in JSON.");
+		return false;
+	}
+
+	const int32 SafeCount = FMath::Min(CandidateObjects.Num(), 128);
+	for (int32 Idx = 0; Idx < SafeCount; ++Idx)
+	{
+		if (!CandidateObjects[Idx].IsValid() || CandidateObjects[Idx]->Type != EJson::Object)
+		{
+			OutError = FString::Printf(TEXT("Preset[%d] is not a JSON object."), Idx);
+			return false;
+		}
+		FUIForgeCustomOverlayPreset Preset;
+		FString PresetErr;
+		if (!UIForgeHelpersPrivate::ParseSingleOverlayPreset(CandidateObjects[Idx]->AsObject(), Preset, PresetErr))
+		{
+			OutError = FString::Printf(TEXT("Preset[%d]: %s"), Idx, *PresetErr);
+			return false;
+		}
+		OutPresets.Add(MoveTemp(Preset));
+	}
+
+	return true;
+}
+
+FString FUIForgePresetCatalog::SerializeCustomOverlayPresetsJson(const TArray<FUIForgeCustomOverlayPreset>& Presets)
+{
+	TSharedPtr<FJsonObject> RootObj = MakeShared<FJsonObject>();
+	RootObj->SetStringField(TEXT("version"), TEXT("2.9.0"));
+
+	TArray<TSharedPtr<FJsonValue>> Arr;
+	for (const FUIForgeCustomOverlayPreset& Preset : Presets)
+	{
+		if (Preset.PresetId.IsNone())
+		{
+			continue;
+		}
+		Arr.Add(MakeShared<FJsonValueObject>(UIForgeHelpersPrivate::OverlayPresetToJsonObject(Preset)));
+	}
+	RootObj->SetArrayField(TEXT("presets"), Arr);
+
+	FString OutText;
+	TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutText);
+	if (!FJsonSerializer::Serialize(RootObj.ToSharedRef(), Writer))
+	{
+		return FString();
+	}
+	return OutText;
+}
+
+bool FUIForgePresetCatalog::LoadCustomOverlayPresets(TArray<FUIForgeCustomOverlayPreset>& OutPresets)
+{
+	OutPresets.Reset();
+	const FString FilePath = GetCustomOverlayPresetsFilePath();
+	if (!FPaths::FileExists(FilePath))
+	{
+		return true;
+	}
+
+	constexpr int64 MaxCustomOverlayFileBytes = 1024 * 1024;
+	const int64 FileSizeBytes = IFileManager::Get().FileSize(*FilePath);
+	if (FileSizeBytes < 0 || FileSizeBytes > MaxCustomOverlayFileBytes)
+	{
+		return false;
+	}
+
+	FString JsonText;
+	if (!FFileHelper::LoadFileToString(JsonText, *FilePath))
+	{
+		return false;
+	}
+
+	FString ParseErr;
+	return ParseCustomOverlayPresetsJson(JsonText, OutPresets, ParseErr);
+}
+
+bool FUIForgePresetCatalog::SaveCustomOverlayPresets(const TArray<FUIForgeCustomOverlayPreset>& Presets, FString& OutError)
+{
+	const FString OutText = SerializeCustomOverlayPresetsJson(Presets);
+	if (OutText.IsEmpty())
+	{
+		OutError = TEXT("Failed to serialize custom overlay presets JSON.");
+		return false;
+	}
+
+	const FString FilePath = GetCustomOverlayPresetsFilePath();
+	const FString Dir = FPaths::GetPath(FilePath);
+	IFileManager::Get().MakeDirectory(*Dir, true);
+
+	const FString TmpPath = FilePath + TEXT(".tmp");
+	if (!FFileHelper::SaveStringToFile(OutText, *TmpPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	{
+		IFileManager::Get().Delete(*TmpPath, /*RequireExists=*/false, /*EvenReadOnly=*/true, /*Quiet=*/true);
+		OutError = FString::Printf(TEXT("Failed to write temporary custom overlay presets file '%s'."), *TmpPath);
+		return false;
+	}
+
+	if (!IFileManager::Get().Move(*FilePath, *TmpPath, /*bReplace=*/true, /*bEvenIfReadOnly=*/true))
+	{
+		IFileManager::Get().Delete(*TmpPath, /*RequireExists=*/false, /*EvenReadOnly=*/true, /*Quiet=*/true);
+		OutError = FString::Printf(TEXT("Failed to atomically replace custom overlay presets at '%s'."), *FilePath);
+		return false;
+	}
+
+	return true;
+}
+
+bool FUIForgePresetCatalog::UpsertCustomOverlayPresets(const TArray<FUIForgeCustomOverlayPreset>& Incoming, int32& OutAdded, int32& OutUpdated, FString& OutError)
+{
+	OutAdded = 0;
+	OutUpdated = 0;
+
+	constexpr int32 MaxTotalCustomOverlayPresets = 128;
+
+	TArray<FUIForgeCustomOverlayPreset> Existing;
+	if (FPaths::FileExists(GetCustomOverlayPresetsFilePath()) && !LoadCustomOverlayPresets(Existing))
+	{
+		OutError = FString::Printf(TEXT("Refusing to overwrite '%s' because existing custom overlay presets failed to load or exceeded size limit."), *GetCustomOverlayPresetsFilePath());
+		return false;
+	}
+
+	for (const FUIForgeCustomOverlayPreset& Preset : Incoming)
+	{
+		if (Preset.PresetId.IsNone())
+		{
+			continue;
+		}
+		int32 FoundIdx = INDEX_NONE;
+		for (int32 i = 0; i < Existing.Num(); ++i)
+		{
+			if (Existing[i].PresetId == Preset.PresetId)
+			{
+				FoundIdx = i;
+				break;
+			}
+		}
+		if (FoundIdx != INDEX_NONE)
+		{
+			Existing[FoundIdx] = Preset;
+			OutUpdated++;
+		}
+		else
+		{
+			if (Existing.Num() >= MaxTotalCustomOverlayPresets)
+			{
+				OutError = FString::Printf(TEXT("Cannot add custom overlay preset '%s': maximum limit of %d presets reached."), *Preset.PresetId.ToString(), MaxTotalCustomOverlayPresets);
+				return false;
+			}
+			Existing.Add(Preset);
+			OutAdded++;
+		}
+	}
+
+	return SaveCustomOverlayPresets(Existing, OutError);
+}
+
+bool FUIForgePresetCatalog::DeleteCustomOverlayPreset(FName PresetId, FString& OutError)
+{
+	if (PresetId.IsNone())
+	{
+		OutError = TEXT("PresetId is empty.");
+		return false;
+	}
+
+	TArray<FUIForgeCustomOverlayPreset> Existing;
+	if (FPaths::FileExists(GetCustomOverlayPresetsFilePath()) && !LoadCustomOverlayPresets(Existing))
+	{
+		OutError = FString::Printf(TEXT("Refusing to overwrite '%s' because existing custom overlay presets failed to load or exceeded size limit."), *GetCustomOverlayPresetsFilePath());
+		return false;
+	}
+	const int32 Removed = Existing.RemoveAll([PresetId](const FUIForgeCustomOverlayPreset& P) { return P.PresetId == PresetId; });
+	if (Removed == 0)
+	{
+		OutError = FString::Printf(TEXT("Preset '%s' not found."), *PresetId.ToString());
+		return false;
+	}
+	return SaveCustomOverlayPresets(Existing, OutError);
+}
+
+bool FUIForgePresetCatalog::ClearCustomOverlayPresets(FString& OutError)
+{
+	TArray<FUIForgeCustomOverlayPreset> Empty;
+	return SaveCustomOverlayPresets(Empty, OutError);
+}
+
+FString FUIForgePresetCatalog::BuildOverlayAgentPrompt(const FString& UserPrompt, int32 Count)
+{
+	const int32 SafeCount = FMath::Clamp(Count, 1, 12);
+	const FString SafeReq = UserPrompt.TrimStartAndEnd().IsEmpty()
+		? TEXT("Radiant gold reward aura, cyber hex shield, and drifting embers")
+		: UserPrompt.TrimStartAndEnd();
+
+	return FString::Printf(
+		TEXT("Generate %d UI Forge Studio custom Overlay & Aura preset(s) matching this request:\n")
+		TEXT("\"%s\"\n\n")
+		TEXT("Return ONLY valid JSON matching this exact schema (no markdown fences needed):\n")
+		TEXT("{\n")
+		TEXT("  \"presets\": [\n")
+		TEXT("    {\n")
+		TEXT("      \"preset_id\": \"UniqueSnakeOrPascalId\",\n")
+		TEXT("      \"display_name\": \"Human Readable Name\",\n")
+		TEXT("      \"description\": \"Short 1-line summary\",\n")
+		TEXT("      \"prompt\": \"%s\",\n")
+		TEXT("      \"material_path\": \"/UIForgeStudio/Materials/Overlays/M_UIF_AuraGlow.M_UIF_AuraGlow\",\n")
+		TEXT("      \"color\": { \"r\": 1.0, \"g\": 0.82, \"b\": 0.35, \"a\": 1.0 },\n")
+		TEXT("      \"padding\": { \"x\": 28.0, \"y\": 28.0 },\n")
+		TEXT("      \"speed\": 1.0,\n")
+		TEXT("      \"intensity\": 1.15,\n")
+		TEXT("      \"opacity\": 0.85,\n")
+		TEXT("      \"scale\": 1.0,\n")
+		TEXT("      \"feather\": 0.45,\n")
+		TEXT("      \"z_offset\": -1\n")
+		TEXT("    }\n")
+		TEXT("  ]\n")
+		TEXT("}\n\n")
+		TEXT("Available built-in overlay shaders (or any valid /UIForgeStudio/Materials/* or /Game/* MD_UI material):\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_AuraGlow.M_UIF_AuraGlow (soft outer halo, z_offset -1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_LightRays.M_UIF_LightRays (rotating sunburst rays, z_offset -1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_FallingParticles.M_UIF_FallingParticles (snow/embers/sparkles, z_offset 1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_DiagonalSweep.M_UIF_DiagonalSweep (glossy sheen stripe, z_offset 1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_RingPulse.M_UIF_RingPulse (expanding shockwave ring, z_offset -1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_RadialSegments.M_UIF_RadialSegments (spinning segmented reticle, z_offset -1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_BlindWipe.M_UIF_BlindWipe (venetian blind shutter wipe, z_offset 1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_WaveWarp.M_UIF_WaveWarp (liquid harmonic ripple wave, z_offset 1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_HalftoneShimmer.M_UIF_HalftoneShimmer (comic halftone dot shimmer, z_offset 1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_HexGridPulse.M_UIF_HexGridPulse (sci-fi hex lattice pulse, z_offset 1)\n")
+		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_CheckerWipe.M_UIF_CheckerWipe (arcade checkerboard sweep, z_offset 1)\n\n")
+		TEXT("Ranges:\n")
+		TEXT("- color: RGBA floats (RGB [0..10], A [0..1])\n")
+		TEXT("- padding: {x,y} in [0..512] px\n")
+		TEXT("- speed: [0..8], intensity: [0..5], opacity: [0..1], scale: [0.1..8], feather: [0..1], z_offset: [-10..10]\n")
+		TEXT("- Submit directly via POST http://127.0.0.1:19880/uiforge/v1/presets/overlay"),
+		SafeCount,
+		*SafeReq,
+		*SafeReq.Replace(TEXT("\""), TEXT("'")));
+}
+
+void FUIForgePresetCatalog::GenerateLocalOverlayPresets(const FString& UserPrompt, int32 Count, TArray<FUIForgeCustomOverlayPreset>& OutPresets)
+{
+	OutPresets.Reset();
+	const int32 SafeCount = FMath::Clamp(Count, 1, 12);
+	const FString TrimmedPrompt = UserPrompt.TrimStartAndEnd().Left(512);
+	const FString EffectivePrompt = TrimmedPrompt.IsEmpty() ? TEXT("radiant aura glow") : TrimmedPrompt;
+	const FString Lower = EffectivePrompt.ToLower();
+
+	auto ContainsAny = [&Lower](const TCHAR* const* Keywords, int32 NumKeywords) -> bool
+	{
+		for (int32 i = 0; i < NumKeywords; ++i)
+		{
+			if (Lower.Contains(Keywords[i], ESearchCase::CaseSensitive))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	struct FColorTheme
+	{
+		const TCHAR* Label;
+		FLinearColor Primary;
+		FLinearColor Secondary;
+	};
+
+	static const FColorTheme ColorThemes[] = {
+		{ TEXT("Gold"),    FLinearColor(1.00f, 0.82f, 0.28f, 1.0f), FLinearColor(1.00f, 0.94f, 0.62f, 1.0f) }, // 0: gold/holy/sun
+		{ TEXT("Fire"),    FLinearColor(1.00f, 0.36f, 0.10f, 1.0f), FLinearColor(1.00f, 0.68f, 0.18f, 1.0f) }, // 1: fire/ember/flame
+		{ TEXT("Frost"),   FLinearColor(0.58f, 0.88f, 1.00f, 1.0f), FLinearColor(0.86f, 0.96f, 1.00f, 1.0f) }, // 2: ice/frost/snow/blizzard
+		{ TEXT("Cyber"),   FLinearColor(0.10f, 0.92f, 1.00f, 1.0f), FLinearColor(0.32f, 1.00f, 0.86f, 1.0f) }, // 3: cyber/neon/cyan
+		{ TEXT("Crimson"), FLinearColor(0.95f, 0.16f, 0.22f, 1.0f), FLinearColor(1.00f, 0.42f, 0.36f, 1.0f) }, // 4: crimson/blood/rage
+		{ TEXT("Emerald"), FLinearColor(0.22f, 0.92f, 0.44f, 1.0f), FLinearColor(0.60f, 1.00f, 0.40f, 1.0f) }, // 5: poison/emerald/green
+		{ TEXT("Mythic"),  FLinearColor(0.70f, 0.32f, 1.00f, 1.0f), FLinearColor(0.92f, 0.56f, 1.00f, 1.0f) }, // 6: mythic/void/purple/arcane
+		{ TEXT("Silver"),  FLinearColor(0.94f, 0.96f, 1.00f, 1.0f), FLinearColor(0.76f, 0.82f, 0.92f, 1.0f) }  // 7: white/silver
+	};
+
+	static const TCHAR* const GoldKws[]    = { TEXT("gold"), TEXT("holy"), TEXT("sun"), TEXT("solar"), TEXT("divine"), TEXT("royal") };
+	static const TCHAR* const FireKws[]    = { TEXT("fire"), TEXT("ember"), TEXT("flame"), TEXT("lava"), TEXT("magma"), TEXT("inferno"), TEXT("burn") };
+	static const TCHAR* const IceKws[]     = { TEXT("ice"), TEXT("frost"), TEXT("snow"), TEXT("blizzard"), TEXT("frozen"), TEXT("cryo"), TEXT("chill") };
+	static const TCHAR* const CyberKws[]   = { TEXT("cyber"), TEXT("neon"), TEXT("cyan"), TEXT("electric"), TEXT("laser"), TEXT("holo") };
+	static const TCHAR* const CrimsonKws[] = { TEXT("crimson"), TEXT("blood"), TEXT("rage"), TEXT("ruby"), TEXT("red"), TEXT("danger") };
+	static const TCHAR* const PoisonKws[]  = { TEXT("poison"), TEXT("emerald"), TEXT("green"), TEXT("acid"), TEXT("toxic"), TEXT("nature"), TEXT("venom") };
+	static const TCHAR* const MythicKws[]  = { TEXT("mythic"), TEXT("void"), TEXT("purple"), TEXT("arcane"), TEXT("violet"), TEXT("cosmic"), TEXT("shadow") };
+	static const TCHAR* const SilverKws[]  = { TEXT("white"), TEXT("silver"), TEXT("pearl"), TEXT("moon"), TEXT("ghost"), TEXT("diamond") };
+
+	TArray<int32> MatchedColors;
+	if (ContainsAny(GoldKws, UE_ARRAY_COUNT(GoldKws)))       { MatchedColors.AddUnique(0); }
+	if (ContainsAny(FireKws, UE_ARRAY_COUNT(FireKws)))       { MatchedColors.AddUnique(1); }
+	if (ContainsAny(IceKws, UE_ARRAY_COUNT(IceKws)))         { MatchedColors.AddUnique(2); }
+	if (ContainsAny(CyberKws, UE_ARRAY_COUNT(CyberKws)))     { MatchedColors.AddUnique(3); }
+	if (ContainsAny(CrimsonKws, UE_ARRAY_COUNT(CrimsonKws))) { MatchedColors.AddUnique(4); }
+	if (ContainsAny(PoisonKws, UE_ARRAY_COUNT(PoisonKws)))   { MatchedColors.AddUnique(5); }
+	if (ContainsAny(MythicKws, UE_ARRAY_COUNT(MythicKws)))   { MatchedColors.AddUnique(6); }
+	if (ContainsAny(SilverKws, UE_ARRAY_COUNT(SilverKws)))   { MatchedColors.AddUnique(7); }
+
+	struct FShaderArchetype
+	{
+		const TCHAR* Slug;
+		const TCHAR* BaseName;
+		const TCHAR* Desc;
+		const TCHAR* MatPath;
+		FVector2D BasePadding;
+		float BaseSpeed;
+		float BaseIntensity;
+		float BaseOpacity;
+		float BaseScale;
+		float BaseFeather;
+		int32 ZOffset;
+	};
+
+	static const FShaderArchetype Shaders[] = {
+		{ TEXT("LightRays"),        TEXT("Light Rays"),        TEXT("Rotating sunburst rays behind focal UI elements"),            TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_LightRays.M_UIF_LightRays"),               FVector2D(48.0f, 48.0f), 0.65f, 1.05f, 0.78f, 1.0f, 0.40f, -1 }, // 0
+		{ TEXT("FallingParticles"), TEXT("Falling Particles"), TEXT("Drifting aspect-corrected particles, snow, or embers"),       TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_FallingParticles.M_UIF_FallingParticles"), FVector2D(16.0f, 16.0f), 1.00f, 1.05f, 0.85f, 1.0f, 0.30f,  1 }, // 1
+		{ TEXT("DiagonalSweep"),    TEXT("Diagonal Sweep"),    TEXT("Glossy angled sheen sweeping smoothly across the widget"),    TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_DiagonalSweep.M_UIF_DiagonalSweep"),       FVector2D( 4.0f,  4.0f), 0.90f, 1.15f, 0.78f, 1.0f, 0.35f,  1 }, // 2
+		{ TEXT("RingPulse"),        TEXT("Ring Pulse"),        TEXT("Expanding circular shockwave pulse around the widget"),       TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_RingPulse.M_UIF_RingPulse"),               FVector2D(32.0f, 32.0f), 1.10f, 1.05f, 0.85f, 1.0f, 0.35f, -1 }, // 3
+		{ TEXT("RadialSegments"),   TEXT("Radial Segments"),   TEXT("Spinning segmented reticle ring for focal highlights"),       TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_RadialSegments.M_UIF_RadialSegments"),     FVector2D(28.0f, 28.0f), 0.80f, 1.00f, 0.85f, 1.0f, 0.28f, -1 }, // 4
+		{ TEXT("BlindWipe"),        TEXT("Blind Wipe"),        TEXT("Stylized shutter wipe across cards and banners"),             TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_BlindWipe.M_UIF_BlindWipe"),               FVector2D( 0.0f,  0.0f), 1.00f, 0.95f, 0.68f, 1.0f, 0.30f,  1 }, // 5
+		{ TEXT("WaveWarp"),         TEXT("Wave Warp"),         TEXT("Rippling liquid energy warp overlay"),                        TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_WaveWarp.M_UIF_WaveWarp"),                 FVector2D(12.0f, 12.0f), 1.10f, 1.05f, 0.72f, 1.2f, 0.38f,  1 }, // 6
+		{ TEXT("HalftoneShimmer"),  TEXT("Halftone Shimmer"),  TEXT("Comic-style halftone dot shimmer highlight"),                 TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_HalftoneShimmer.M_UIF_HalftoneShimmer"),   FVector2D( 6.0f,  6.0f), 0.85f, 1.00f, 0.74f, 1.4f, 0.32f,  1 }, // 7
+		{ TEXT("HexGridPulse"),     TEXT("Hex Grid Pulse"),    TEXT("Tactical sci-fi hexagonal shield lattice pulse"),             TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_HexGridPulse.M_UIF_HexGridPulse"),         FVector2D( 8.0f,  8.0f), 0.95f, 1.10f, 0.80f, 1.2f, 0.35f,  1 }, // 8
+		{ TEXT("CheckerWipe"),      TEXT("Checker Wipe"),      TEXT("Crisp animated checkerboard arcade sweep"),                   TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_CheckerWipe.M_UIF_CheckerWipe"),           FVector2D( 0.0f,  0.0f), 1.00f, 0.95f, 0.68f, 1.2f, 0.25f,  1 }, // 9
+		{ TEXT("AuraGlow"),         TEXT("Aura Glow"),         TEXT("Soft adaptive outer aura halo expanding around any widget"),  TEXT("/UIForgeStudio/Materials/Overlays/M_UIF_AuraGlow.M_UIF_AuraGlow"),                 FVector2D(28.0f, 28.0f), 1.00f, 1.15f, 0.86f, 1.0f, 0.45f, -1 }  // 10
+	};
+
+	static const TCHAR* const RaysKws[]     = { TEXT("rays"), TEXT("sunburst"), TEXT("godray"), TEXT("shine"), TEXT("beam") };
+	static const TCHAR* const PartKws[]     = { TEXT("snow"), TEXT("sparkle"), TEXT("particle"), TEXT("ember"), TEXT("dust"), TEXT("rain"), TEXT("confetti"), TEXT("ash") };
+	static const TCHAR* const SweepKws[]    = { TEXT("sweep"), TEXT("sheen"), TEXT("stripe"), TEXT("shimmer"), TEXT("glint"), TEXT("gloss") };
+	static const TCHAR* const RingKws[]     = { TEXT("ring"), TEXT("pulse"), TEXT("ripple"), TEXT("shockwave"), TEXT("ping"), TEXT("radar") };
+	static const TCHAR* const RadialKws[]   = { TEXT("radial"), TEXT("segment"), TEXT("reticle"), TEXT("dial"), TEXT("spinner") };
+	static const TCHAR* const BlindKws[]    = { TEXT("blind"), TEXT("shutter"), TEXT("scanline"), TEXT("curtain") };
+	static const TCHAR* const WaveKws[]     = { TEXT("wave"), TEXT("liquid"), TEXT("warp"), TEXT("ocean"), TEXT("water"), TEXT("flow") };
+	static const TCHAR* const HalftoneKws[] = { TEXT("halftone"), TEXT("comic"), TEXT("dot"), TEXT("manga") };
+	static const TCHAR* const HexKws[]      = { TEXT("hex"), TEXT("grid"), TEXT("sci-fi"), TEXT("scifi"), TEXT("shield"), TEXT("tech"), TEXT("matrix") };
+	static const TCHAR* const CheckerKws[]  = { TEXT("checker"), TEXT("arcade"), TEXT("pixel"), TEXT("race") };
+	static const TCHAR* const AuraKws[]     = { TEXT("aura"), TEXT("glow"), TEXT("halo"), TEXT("radiant"), TEXT("rim") };
+
+	TArray<int32> OrderedShaders;
+	if (ContainsAny(RaysKws, UE_ARRAY_COUNT(RaysKws)))         { OrderedShaders.AddUnique(0); }
+	if (ContainsAny(PartKws, UE_ARRAY_COUNT(PartKws)))         { OrderedShaders.AddUnique(1); }
+	if (ContainsAny(SweepKws, UE_ARRAY_COUNT(SweepKws)))       { OrderedShaders.AddUnique(2); }
+	if (ContainsAny(RingKws, UE_ARRAY_COUNT(RingKws)))         { OrderedShaders.AddUnique(3); }
+	if (ContainsAny(RadialKws, UE_ARRAY_COUNT(RadialKws)))     { OrderedShaders.AddUnique(4); }
+	if (ContainsAny(BlindKws, UE_ARRAY_COUNT(BlindKws)))       { OrderedShaders.AddUnique(5); }
+	if (ContainsAny(WaveKws, UE_ARRAY_COUNT(WaveKws)))         { OrderedShaders.AddUnique(6); }
+	if (ContainsAny(HalftoneKws, UE_ARRAY_COUNT(HalftoneKws))) { OrderedShaders.AddUnique(7); }
+	if (ContainsAny(HexKws, UE_ARRAY_COUNT(HexKws)))           { OrderedShaders.AddUnique(8); }
+	if (ContainsAny(CheckerKws, UE_ARRAY_COUNT(CheckerKws)))   { OrderedShaders.AddUnique(9); }
+	if (ContainsAny(AuraKws, UE_ARRAY_COUNT(AuraKws)))         { OrderedShaders.AddUnique(10); }
+
+	const uint32 PromptHash = GetTypeHash(Lower);
+	const int32 MatchedShaderCount = OrderedShaders.Num();
+
+	// Fallback if no color keyword matched: pick harmoniously from prompt hash (or shader cue).
+	if (MatchedColors.Num() == 0)
+	{
+		if (OrderedShaders.Contains(1) && Lower.Contains(TEXT("blizzard")))
+		{
+			MatchedColors.Add(2);
+		}
+		else if (OrderedShaders.Contains(8))
+		{
+			MatchedColors.Add(3);
+		}
+		else
+		{
+			MatchedColors.Add(static_cast<int32>(PromptHash % UE_ARRAY_COUNT(ColorThemes)));
+		}
+	}
+
+	const int32 StartShaderOffset = static_cast<int32>((PromptHash >> 4) % UE_ARRAY_COUNT(Shaders));
+	for (int32 i = 0; i < UE_ARRAY_COUNT(Shaders); ++i)
+	{
+		OrderedShaders.AddUnique((StartShaderOffset + i) % UE_ARRAY_COUNT(Shaders));
+	}
+
+	static const TCHAR* VariantTags[] = {
+		TEXT("Classic"),
+		TEXT("Vivid"),
+		TEXT("Soft"),
+		TEXT("Turbo"),
+		TEXT("Wide"),
+		TEXT("Subtle")
+	};
+	static const float SpeedScales[]     = { 1.00f, 1.35f, 0.72f, 1.65f, 0.85f, 0.58f };
+	static const float IntensityScales[] = { 1.00f, 1.30f, 0.80f, 1.20f, 1.10f, 0.70f };
+	static const float OpacityOffsets[]  = { 0.00f, 0.08f, -0.14f, 0.05f, -0.06f, -0.18f };
+	static const float PadScales[]       = { 1.00f, 1.15f, 1.35f, 0.85f, 1.50f, 1.00f };
+	static const float ScaleMults[]      = { 1.00f, 1.22f, 0.86f, 1.38f, 0.92f, 1.12f };
+	static const float FeatherOffsets[]  = { 0.00f, -0.08f, 0.14f, -0.05f, 0.10f, 0.18f };
+
+	const FString HashHex = FString::Printf(TEXT("%04x"), PromptHash & 0xFFFFu);
+	TSet<FName> UsedIds;
+
+	OutPresets.Reserve(SafeCount);
+	for (int32 Idx = 0; Idx < SafeCount; ++Idx)
+	{
+		const int32 ShaderIdx = (MatchedShaderCount == 1 && Idx < 3)
+			? OrderedShaders[0]
+			: OrderedShaders[Idx % OrderedShaders.Num()];
+		const FShaderArchetype& Shader = Shaders[ShaderIdx];
+
+		const FColorTheme& CTheme = ColorThemes[MatchedColors[Idx % MatchedColors.Num()]];
+		const float BlendFactor = (Idx == 0) ? 0.0f : ((Idx % 3 == 1) ? 0.35f : ((Idx % 3 == 2) ? 0.65f : 0.20f));
+		FLinearColor VariantColor = FMath::Lerp(CTheme.Primary, CTheme.Secondary, BlendFactor);
+		VariantColor.R = FMath::Clamp(VariantColor.R, 0.0f, 1.0f);
+		VariantColor.G = FMath::Clamp(VariantColor.G, 0.0f, 1.0f);
+		VariantColor.B = FMath::Clamp(VariantColor.B, 0.0f, 1.0f);
+		VariantColor.A = 1.0f;
+
+		const int32 VarIdx = Idx % UE_ARRAY_COUNT(VariantTags);
+		FString IdStr = (Idx == 0)
+			? FString::Printf(TEXT("LocalOvl_%s_%s_%s"), CTheme.Label, Shader.Slug, *HashHex)
+			: FString::Printf(TEXT("LocalOvl_%s_%s_%s_%d"), CTheme.Label, Shader.Slug, *HashHex, Idx + 1);
+		if (UsedIds.Contains(FName(*IdStr)))
+		{
+			IdStr = FString::Printf(TEXT("LocalOvl_%s_%s_%02d"), CTheme.Label, Shader.Slug, Idx + 10);
+		}
+
+		FUIForgeCustomOverlayPreset Preset;
+		Preset.PresetId = FName(*IdStr);
+		UsedIds.Add(Preset.PresetId);
+
+		Preset.DisplayName = (Idx == 0)
+			? FString::Printf(TEXT("%s %s"), CTheme.Label, Shader.BaseName).Left(64)
+			: FString::Printf(TEXT("%s %s %s"), VariantTags[VarIdx], CTheme.Label, Shader.BaseName).Left(64);
+		Preset.Description = FString::Printf(TEXT("%s (%s palette)"), Shader.Desc, CTheme.Label).Left(256);
+		Preset.Prompt = EffectivePrompt;
+		Preset.MaterialPath = Shader.MatPath;
+		Preset.Color = VariantColor;
+		Preset.Padding = FVector2D(
+			FMath::Clamp(Shader.BasePadding.X * PadScales[VarIdx], 0.0f, 512.0f),
+			FMath::Clamp(Shader.BasePadding.Y * PadScales[VarIdx], 0.0f, 512.0f));
+		Preset.Speed = FMath::Clamp(Shader.BaseSpeed * SpeedScales[VarIdx], 0.0f, 8.0f);
+		Preset.Intensity = FMath::Clamp(Shader.BaseIntensity * IntensityScales[VarIdx], 0.0f, 5.0f);
+		Preset.Opacity = FMath::Clamp(Shader.BaseOpacity + OpacityOffsets[VarIdx], 0.15f, 1.0f);
+		Preset.Scale = FMath::Clamp(Shader.BaseScale * ScaleMults[VarIdx], 0.1f, 8.0f);
+		Preset.Feather = FMath::Clamp(Shader.BaseFeather + FeatherOffsets[VarIdx], 0.0f, 1.0f);
+		Preset.ZOffset = FMath::Clamp(Shader.ZOffset, -10, 10);
+
+		OutPresets.Add(MoveTemp(Preset));
+	}
+}
+
+bool FUIForgePresetCatalog::ApplyCustomOverlayPresetToStyle(FUIForgeElementStyle& Style, const FUIForgeCustomOverlayPreset& Preset)
+{
+	if (Preset.PresetId.IsNone() || !UIForgeHelpersPrivate::IsSafeOverlayMaterialPath(Preset.MaterialPath))
+	{
+		return false;
+	}
+
+	const FString NormObjPath = UIForgeHelpersPrivate::NormalizeOverlayObjectPath(Preset.MaterialPath);
+	UMaterialInterface* Mat = UIForgeHelpersPrivate::SafeLoadUIMatNoWarn(*NormObjPath);
+	if (!IsValid(Mat))
+	{
+		return false;
+	}
+
+	FUIForgeFXLayer Layer;
+	Layer.LayerName = Preset.PresetId;
+	Layer.bEnabled = true;
+	Layer.LayerType = EUIForgeFXLayerType::MaterialOverlay;
+	Layer.BlendMode = EUIForgeFXBlendMode::Additive;
+	Layer.Material = Mat;
+	Layer.Sprite = nullptr;
+	Layer.Opacity = UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Opacity, 0.85f, 0.0f, 1.0f);
+	Layer.Speed = UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Speed, 1.0f, 0.0f, 8.0f);
+	Layer.Intensity = UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Intensity, 1.0f, 0.0f, 5.0f);
+	Layer.TintColor = Preset.Color;
+	Layer.ZOffset = FMath::Clamp(Preset.ZOffset, -10, 10);
+	Layer.bIsOverlayEffect = true;
+	Layer.OverlayPadding = FVector2D(
+		UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Padding.X, 24.0f, 0.0f, 512.0f),
+		UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Padding.Y, 24.0f, 0.0f, 512.0f));
+	Layer.OverlayScale = UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Scale, 1.0f, 0.1f, 8.0f);
+	Layer.OverlayFeather = UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Feather, 0.35f, 0.0f, 1.0f);
+	Layer.OverlayColor = Preset.Color;
+
+	Style.bEnableMaterialAnimation = true;
+	UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
 	return true;
 }
 

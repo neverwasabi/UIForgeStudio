@@ -342,6 +342,25 @@ namespace UIForgeMCPPrivate
 		return Obj;
 	}
 
+	TSharedPtr<FJsonObject> OverlayPresetToJson(const FUIForgeCustomOverlayPreset& Preset)
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetStringField(TEXT("preset_id"), Preset.PresetId.ToString());
+		Obj->SetStringField(TEXT("display_name"), Preset.DisplayName);
+		Obj->SetStringField(TEXT("description"), Preset.Description);
+		Obj->SetStringField(TEXT("prompt"), Preset.Prompt);
+		Obj->SetStringField(TEXT("material_path"), Preset.MaterialPath);
+		Obj->SetObjectField(TEXT("color"), ColorToJson(Preset.Color));
+		Obj->SetObjectField(TEXT("padding"), Vector2DToJson(Preset.Padding));
+		Obj->SetNumberField(TEXT("speed"), Preset.Speed);
+		Obj->SetNumberField(TEXT("intensity"), Preset.Intensity);
+		Obj->SetNumberField(TEXT("opacity"), Preset.Opacity);
+		Obj->SetNumberField(TEXT("scale"), Preset.Scale);
+		Obj->SetNumberField(TEXT("feather"), Preset.Feather);
+		Obj->SetNumberField(TEXT("z_offset"), Preset.ZOffset);
+		return Obj;
+	}
+
 	FString TextJustifyToString(ETextJustify::Type Justify)
 	{
 		switch (Justify)
@@ -661,7 +680,11 @@ namespace UIForgeMCPPrivate
 			return FString();
 		}
 		TArray<FString> Keys;
-		Obj->Values.GetKeys(Keys);
+		Keys.Reserve(Obj->Values.Num());
+		for (const auto& Pair : Obj->Values)
+		{
+			Keys.Add(FString(*Pair.Key));
+		}
 		Keys.Sort();
 		return FString::Join(Keys, TEXT(", "));
 	}
@@ -772,10 +795,13 @@ void UUIForgeMCPEditorSubsystem::StartBridge()
 	BindRoute(TEXT("/uiforge/v1/remove_fx_layer"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRemoveFXLayer);
 	BindRoute(TEXT("/uiforge/v1/apply_quick_preset"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleApplyQuickPreset);
 
-	// Custom motion presets & UI project routes
+	// Custom motion presets, overlay presets & UI project routes
 	BindRoute(TEXT("/uiforge/v1/presets/motion"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleGetMotionPresets);
 	BindRoute(TEXT("/uiforge/v1/presets/motion"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAddMotionPresets);
 	BindRoute(TEXT("/uiforge/v1/presets/motion/request"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRequestMotionPresets);
+	BindRoute(TEXT("/uiforge/v1/presets/overlay"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleGetOverlayPresets);
+	BindRoute(TEXT("/uiforge/v1/presets/overlay"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAddOverlayPresets);
+	BindRoute(TEXT("/uiforge/v1/presets/overlay/request"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRequestOverlayPresets);
 	BindRoute(TEXT("/uiforge/v1/projects"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleListProjects);
 
 	// UE 5.5 HTTPServerModule requires StartAllListeners() to activate the loopback router bound above.
@@ -951,6 +977,38 @@ void UUIForgeMCPEditorSubsystem::EnqueueMotionRequest(const FString& Prompt, int
 	}
 
 	AppendLog(TEXT("/uiforge/v1/presets/motion/request"), TEXT("QUEUED"),
+		FString::Printf(TEXT("%s (%d preset%s)"), *OutRequestId, SafeCount, SafeCount == 1 ? TEXT("") : TEXT("s")));
+	OnBridgeStateChanged.Broadcast();
+}
+
+void UUIForgeMCPEditorSubsystem::ClearPendingOverlayRequests()
+{
+	if (PendingOverlayRequests.Num() > 0)
+	{
+		PendingOverlayRequests.Reset();
+		OnCustomOverlayPresetsChanged.Broadcast();
+	}
+}
+
+void UUIForgeMCPEditorSubsystem::EnqueueOverlayRequest(const FString& Prompt, int32 Count, FString& OutRequestId, FString& OutFullPrompt)
+{
+	const int32 SafeCount = FMath::Clamp(Count, 1, 12);
+	const FString SafePrompt = Prompt.TrimStartAndEnd().Left(512);
+	OutRequestId = FString::Printf(TEXT("overlay_req_%u"), NextOverlayRequestSeq++);
+	OutFullPrompt = FUIForgePresetCatalog::BuildOverlayAgentPrompt(SafePrompt, SafeCount);
+
+	FUIForgeMotionRequest Req;
+	Req.RequestId = OutRequestId;
+	Req.Prompt = SafePrompt;
+	Req.Count = SafeCount;
+	Req.Timestamp = FDateTime::Now().ToString(TEXT("%Y-%m-%d %H:%M:%S"));
+	PendingOverlayRequests.Add(MoveTemp(Req));
+	if (PendingOverlayRequests.Num() > 32)
+	{
+		PendingOverlayRequests.RemoveAt(0);
+	}
+
+	AppendLog(TEXT("/uiforge/v1/presets/overlay/request"), TEXT("QUEUED"),
 		FString::Printf(TEXT("%s (%d preset%s)"), *OutRequestId, SafeCount, SafeCount == 1 ? TEXT("") : TEXT("s")));
 	OnBridgeStateChanged.Broadcast();
 }
@@ -1939,10 +1997,13 @@ bool UUIForgeMCPEditorSubsystem::HandleCatalog(const FHttpServerRequest& Request
 		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/batch"),                  TEXT("Validate and apply or stage (dry_run=true) up to 256 ops in one FScopedTransaction.")),
 		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/commit_batch"),           TEXT("Commit the currently staged dry-run batch atomically.")),
 		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/rollback_batch"),         TEXT("Discard the currently staged dry-run batch without modifying assets.")),
-		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/presets/motion"),         TEXT("Return built-in + custom agent motion recipes and pending generation requests.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/motion"),         TEXT("Validate and upsert custom motion preset JSON into Saved/UIForgeStudio/CustomMotionPresets.json.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/motion/request"), TEXT("Queue a motion preset request and return a self-contained agent prompt.")),
-		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/projects"),               TEXT("List UI project folders under /Game/UI/ with screens, default themes, and variant names."))
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/presets/motion"),          TEXT("Return built-in + custom agent motion recipes and pending generation requests.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/motion"),          TEXT("Validate and upsert custom motion preset JSON into Saved/UIForgeStudio/CustomMotionPresets.json.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/motion/request"),  TEXT("Queue a motion preset request and return a self-contained agent prompt.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/presets/overlay"),         TEXT("Return built-in 11 + custom agent overlay/aura presets and pending generation requests.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/overlay"),         TEXT("Validate and upsert custom overlay preset JSON into Saved/UIForgeStudio/CustomOverlayPresets.json.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/overlay/request"), TEXT("Queue an overlay preset request and return a self-contained agent prompt.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/projects"),                TEXT("List UI project folders under /Game/UI/ with screens, default themes, and variant names."))
 	};
 
 	TArray<TSharedPtr<FJsonValue>> QuickArr;
@@ -3247,9 +3308,11 @@ bool UUIForgeMCPEditorSubsystem::HandleAddMotionPresets(const FHttpServerRequest
 		return true;
 	}
 
-	// Clear fulfilled pending requests if optional flag or matching request_id is supplied? Keep simple: leave queue clearable or clear on request_id match.
+	const int32 ClearedRequests = PendingMotionRequests.Num();
+	PendingMotionRequests.Reset();
+
 	AppendLog(TEXT("/uiforge/v1/presets/motion"), TEXT("200"),
-		FString::Printf(TEXT("Added %d, updated %d custom motion preset(s)"), Added, Updated));
+		FString::Printf(TEXT("Added %d, updated %d custom motion preset(s), cleared %d pending request(s)"), Added, Updated, ClearedRequests));
 	OnBridgeStateChanged.Broadcast();
 	OnCustomMotionPresetsChanged.Broadcast();
 
@@ -3258,7 +3321,159 @@ bool UUIForgeMCPEditorSubsystem::HandleAddMotionPresets(const FHttpServerRequest
 	Resp->SetNumberField(TEXT("added"), Added);
 	Resp->SetNumberField(TEXT("updated"), Updated);
 	Resp->SetNumberField(TEXT("count"), Incoming.Num());
+	Resp->SetNumberField(TEXT("cleared_requests"), ClearedRequests);
 	Resp->SetStringField(TEXT("file"), FUIForgePresetCatalog::GetCustomMotionPresetsFilePath());
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleGetOverlayPresets(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TArray<TSharedPtr<FJsonValue>> BuiltInArr;
+	for (const FUIForgeOverlayPresetInfo& P : FUIForgePresetCatalog::GetOverlayFXPresets())
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetStringField(TEXT("id"), P.PresetId.ToString());
+		Obj->SetStringField(TEXT("name"), P.DisplayName);
+		Obj->SetStringField(TEXT("description"), P.Description);
+		Obj->SetStringField(TEXT("material_path"), P.MaterialPath);
+		Obj->SetObjectField(TEXT("color"), UIForgeMCPPrivate::ColorToJson(P.DefaultColor));
+		Obj->SetObjectField(TEXT("padding"), UIForgeMCPPrivate::Vector2DToJson(P.DefaultPadding));
+		Obj->SetNumberField(TEXT("speed"), P.DefaultSpeed);
+		Obj->SetNumberField(TEXT("intensity"), P.DefaultIntensity);
+		Obj->SetNumberField(TEXT("scale"), P.DefaultScale);
+		Obj->SetNumberField(TEXT("feather"), P.DefaultFeather);
+		Obj->SetNumberField(TEXT("opacity"), P.DefaultOpacity);
+		BuiltInArr.Add(MakeShared<FJsonValueObject>(Obj));
+	}
+
+	TArray<FUIForgeCustomOverlayPreset> CustomPresets;
+	FUIForgePresetCatalog::LoadCustomOverlayPresets(CustomPresets);
+	TArray<TSharedPtr<FJsonValue>> CustomArr;
+	for (const FUIForgeCustomOverlayPreset& Preset : CustomPresets)
+	{
+		CustomArr.Add(MakeShared<FJsonValueObject>(UIForgeMCPPrivate::OverlayPresetToJson(Preset)));
+	}
+
+	TArray<TSharedPtr<FJsonValue>> PendingArr;
+	for (const FUIForgeMotionRequest& Req : PendingOverlayRequests)
+	{
+		TSharedPtr<FJsonObject> RObj = MakeShared<FJsonObject>();
+		RObj->SetStringField(TEXT("request_id"), Req.RequestId);
+		RObj->SetStringField(TEXT("prompt"), Req.Prompt);
+		RObj->SetNumberField(TEXT("count"), Req.Count);
+		RObj->SetStringField(TEXT("timestamp"), Req.Timestamp);
+		PendingArr.Add(MakeShared<FJsonValueObject>(RObj));
+	}
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetArrayField(TEXT("built_in"), BuiltInArr);
+	Resp->SetArrayField(TEXT("custom"), CustomArr);
+	Resp->SetArrayField(TEXT("pending_requests"), PendingArr);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleRequestOverlayPresets(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString Prompt;
+	if (!Body->TryGetStringField(TEXT("prompt"), Prompt) || Prompt.TrimStartAndEnd().IsEmpty())
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Missing or empty 'prompt' string."));
+		return true;
+	}
+
+	double CountVal = 3.0;
+	Body->TryGetNumberField(TEXT("count"), CountVal);
+	const int32 Count = FMath::RoundToInt(UIForgeMCPPrivate::SanitizeFiniteClamp(CountVal, 3.0f, 1.0f, 12.0f));
+
+	FString RequestId;
+	FString FullPrompt;
+	EnqueueOverlayRequest(Prompt, Count, RequestId, FullPrompt);
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("request_id"), RequestId);
+	Resp->SetNumberField(TEXT("count"), Count);
+	Resp->SetStringField(TEXT("agent_prompt"), FullPrompt);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleAddOverlayPresets(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	if (Request.Body.Num() == 0)
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Request body is empty; expected overlay preset JSON."));
+		return true;
+	}
+	if (Request.Body.Num() > UIForgeMCPPrivate::MaxJsonBodyBytes)
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Request body exceeds 1 MiB limit."));
+		return true;
+	}
+
+	FUTF8ToTCHAR Converter(reinterpret_cast<const ANSICHAR*>(Request.Body.GetData()), Request.Body.Num());
+	const FString RawBody(Converter.Length(), Converter.Get());
+
+	TArray<FUIForgeCustomOverlayPreset> Incoming;
+	FString ParseErr;
+	if (!FUIForgePresetCatalog::ParseCustomOverlayPresetsJson(RawBody, Incoming, ParseErr))
+	{
+		AppendLog(TEXT("/uiforge/v1/presets/overlay"), TEXT("400"), ParseErr, true);
+		OnBridgeStateChanged.Broadcast();
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	int32 Added = 0;
+	int32 Updated = 0;
+	FString SaveErr;
+	if (!FUIForgePresetCatalog::UpsertCustomOverlayPresets(Incoming, Added, Updated, SaveErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::ServerError, SaveErr);
+		return true;
+	}
+
+	const int32 ClearedRequests = PendingOverlayRequests.Num();
+	PendingOverlayRequests.Reset();
+
+	AppendLog(TEXT("/uiforge/v1/presets/overlay"), TEXT("200"),
+		FString::Printf(TEXT("Added %d, updated %d custom overlay preset(s), cleared %d pending request(s)"), Added, Updated, ClearedRequests));
+	OnBridgeStateChanged.Broadcast();
+	OnCustomOverlayPresetsChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetNumberField(TEXT("added"), Added);
+	Resp->SetNumberField(TEXT("updated"), Updated);
+	Resp->SetNumberField(TEXT("count"), Incoming.Num());
+	Resp->SetNumberField(TEXT("cleared_requests"), ClearedRequests);
+	Resp->SetStringField(TEXT("file"), FUIForgePresetCatalog::GetCustomOverlayPresetsFilePath());
 	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
 	return true;
 }

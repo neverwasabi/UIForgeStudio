@@ -58,6 +58,7 @@ struct FUIForgeMotionRequest
 
 DECLARE_MULTICAST_DELEGATE(FOnUIForgeBridgeStateChanged);
 DECLARE_MULTICAST_DELEGATE(FOnCustomMotionPresetsChanged);
+DECLARE_MULTICAST_DELEGATE(FOnCustomOverlayPresetsChanged);
 
 /**
  * Editor subsystem hosting a loopback-only HTTP bridge under /uiforge/v1/
@@ -72,6 +73,7 @@ class UIFORGESTUDIOEDITOR_API UUIForgeMCPEditorSubsystem : public UEditorSubsyst
 public:
 	FOnUIForgeBridgeStateChanged OnBridgeStateChanged;
 	FOnCustomMotionPresetsChanged OnCustomMotionPresetsChanged;
+	FOnCustomOverlayPresetsChanged OnCustomOverlayPresetsChanged;
 
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
@@ -105,6 +107,11 @@ public:
 	const TArray<FUIForgeMotionRequest>& GetPendingMotionRequests() const { return PendingMotionRequests; }
 	void ClearPendingMotionRequests();
 	void EnqueueMotionRequest(const FString& Prompt, int32 Count, FString& OutRequestId, FString& OutFullPrompt);
+
+	// Custom Agent Overlay & Aura Request Queue
+	const TArray<FUIForgeMotionRequest>& GetPendingOverlayRequests() const { return PendingOverlayRequests; }
+	void ClearPendingOverlayRequests();
+	void EnqueueOverlayRequest(const FString& Prompt, int32 Count, FString& OutRequestId, FString& OutFullPrompt);
 
 private:
 	void OnSettingsChanged(UObject* SettingsObject, struct FPropertyChangedEvent& PropertyChangedEvent);
@@ -142,10 +149,13 @@ private:
 	bool HandleRemoveFXLayer(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
 	bool HandleApplyQuickPreset(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
 
-	// Custom Motion Presets & UI Projects Endpoints
+	// Custom Motion Presets, Overlay Presets & UI Projects Endpoints
 	bool HandleGetMotionPresets(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
 	bool HandleRequestMotionPresets(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
 	bool HandleAddMotionPresets(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
+	bool HandleGetOverlayPresets(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
+	bool HandleRequestOverlayPresets(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
+	bool HandleAddOverlayPresets(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
 	bool HandleListProjects(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
 
 private:
@@ -164,6 +174,9 @@ private:
 
 	TArray<FUIForgeMotionRequest> PendingMotionRequests;
 	uint32 NextMotionRequestSeq = 1;
+
+	TArray<FUIForgeMotionRequest> PendingOverlayRequests;
+	uint32 NextOverlayRequestSeq = 1;
 
 	TArray<FString> CachedCatalogMaterials;
 	TArray<FString> CachedCatalogTextures;

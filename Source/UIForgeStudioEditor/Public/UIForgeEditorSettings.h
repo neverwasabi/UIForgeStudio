@@ -8,6 +8,27 @@
 #include "UIForgeEditorSettings.generated.h"
 
 /**
+ * Links a child screen (popup, tooltip, modal, sub-screen) under a parent screen in the PROJECTS tab.
+ */
+USTRUCT()
+struct UIFORGESTUDIOEDITOR_API FUIForgeScreenHierarchyEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = "UIForge")
+	FString ProjectRootPath;
+
+	UPROPERTY(EditAnywhere, Category = "UIForge")
+	FString ChildWBPPath;
+
+	UPROPERTY(EditAnywhere, Category = "UIForge")
+	FString ParentWBPPath;
+
+	UPROPERTY(EditAnywhere, Category = "UIForge")
+	FString LinkLabel;
+};
+
+/**
  * Project/Editor settings controlling the local loopback MCP HTTP bridge for UI Forge Studio.
  */
 UCLASS(config = EditorPerProjectUserSettings, defaultconfig, meta = (DisplayName = "UI Forge Studio"))
@@ -50,6 +71,14 @@ public:
 
 	UPROPERTY(Config, EditAnywhere, Category = "UIForge", meta = (ClampMin = "0.1", ClampMax = "4.0"))
 	float CanvasZoom = 1.0f;
+
+	/** When true, hides the 1 -> 2 -> 3 Start Guide card at the top of the PROJECTS drawer until re-opened via the Guide button. */
+	UPROPERTY(config, EditAnywhere, Category = "UI Forge Studio")
+	bool bStartGuideDismissed = false;
+
+	/** Optional parent -> child screen nesting (Tooltips, Popups, Modals) displayed as a tree in the PROJECTS tab. */
+	UPROPERTY(Config, EditAnywhere, Category = "UIForge")
+	TArray<FUIForgeScreenHierarchyEntry> ScreenHierarchy;
 
 	static bool IsValidProjectFolderPath(const FString& FolderPath)
 	{
@@ -112,7 +141,7 @@ public:
 		for (const FString& Seg : Segments)
 		{
 			const FString Upper = Seg.ToUpper();
-			if (Upper == TEXT("CON") || Upper == TEXT("PRN") || Upper == TEXT("AUX") || Upper == TEXT("NUL")
+			if (Upper == TEXT("CON") || Upper == TEXT("PRN") || Upper == TEXT("AUX") || Upper == TEXT("NUL") || Upper == TEXT("CLOCK$")
 				|| (Upper.Len() == 4 && (Upper.StartsWith(TEXT("COM")) || Upper.StartsWith(TEXT("LPT"))) && FChar::IsDigit(Upper[3])))
 			{
 				return false;

@@ -653,6 +653,7 @@ struct UIFORGESTUDIO_API FUIForgeRegisteredWidget
 	FVector2D BaseAlignment = FVector2D::ZeroVector;
 	FVector2D BaseCanvasPos = FVector2D::ZeroVector;
 	FVector2D BaseSize = FVector2D::ZeroVector;
+	bool bBaseAutoSize = false;
 	FVector2D BaseRenderTranslation = FVector2D::ZeroVector;
 	FVector2D BaseRenderScale = FVector2D(1.0f, 1.0f);
 	float BaseRenderAngle = 0.0f;

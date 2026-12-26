@@ -16,7 +16,7 @@ UI Forge Studio is a standalone **Unreal Engine 5.5+** UMG theming, live 3-pane 
 
 ---
 
-## Local HTTP / MCP Bridge (`/uiforge/v1/*` — 19 Routes)
+## Local HTTP / MCP Bridge (`/uiforge/v1/*` — 22 Routes)
 
 The editor subsystem listens on **loopback only** (`127.0.0.1`, default port `19880`) and rejects non-loopback or cross-origin (`Origin` header) requests.
 
@@ -34,7 +34,7 @@ curl http://127.0.0.1:19880/uiforge/v1/ping
 - `400` — Invalid JSON, missing/invalid field, or rejected asset path / op validation error.
 - `403` — Rejected non-loopback request or cross-origin `Origin` header.
 - `404` — `theme_path` or `widget_path` not found.
-- `500` — Failed to save package or persist `CustomMotionPresets.json`.
+- `500` — Failed to save package or persist `CustomMotionPresets.json` / `CustomOverlayPresets.json`.
 
 *(Note: staging a new `dry_run: true` batch replaces any previously staged pending batch; call `commit_batch` or `rollback_batch` explicitly when finished.)*
 
@@ -54,11 +54,20 @@ curl http://127.0.0.1:19880/uiforge/v1/ping
 | 12 | `POST` | `/uiforge/v1/add_fx_layer` | Add or update a named stackable FX layer on an element (max `16`). |
 | 13 | `POST` | `/uiforge/v1/remove_fx_layer` | Remove a named FX layer from an element. |
 | 14 | `POST` | `/uiforge/v1/apply_quick_preset` | Apply a named quick or custom motion preset (e.g., `IdlePulse`, `NeonWave`, `FlameShimmer`, `GlassSheen`, `ElectricRim`, `BouncePress`, `MythicAura`, `None`, or a custom registered preset). |
-| 15 | `POST` | `/uiforge/v1/presets/motion/request` | Queue an **"Ask Agent For More Animations"** request from the editor UI with prompt, target widget type, and optional reference theme/element. |
-| 16 | `POST` | `/uiforge/v1/presets/motion` | Register or update a reusable custom motion preset using a `CustomMotionRecipe` JSON payload. |
-| 17 | `POST` | `/uiforge/v1/batch` | Validate and apply—or stage with `dry_run: true`—up to `256` ops in a single `FScopedTransaction`. |
-| 18 | `POST` | `/uiforge/v1/commit_batch` | Atomically commit the currently staged dry-run batch. |
-| 19 | `POST` | `/uiforge/v1/rollback_batch` | Discard the staged dry-run batch without modifying assets. |
+| 15 | `POST` | `/uiforge/v1/presets/motion/request` | Queue an **"Ask Agent +"** motion preset request from the editor UI with prompt, target widget type, and optional reference theme/element. |
+| 16 | `POST` | `/uiforge/v1/presets/motion` | Register or update custom motion preset(s) in `Saved/UIForgeStudio/CustomMotionPresets.json` (auto-clears matching queued requests and returns `cleared_requests`). |
+| 17 | `GET` | `/uiforge/v1/presets/overlay` | List built-in 11 procedural + custom agent overlay/aura presets and pending generation requests. |
+| 18 | `POST` | `/uiforge/v1/presets/overlay/request` | Queue an **"Ask Agent +"** overlay/aura preset request and return a self-contained agent prompt. |
+| 19 | `POST` | `/uiforge/v1/presets/overlay` | Register or update custom overlay/aura preset(s) in `Saved/UIForgeStudio/CustomOverlayPresets.json` (auto-clears matching queued requests and returns `cleared_requests`). |
+| 20 | `POST` | `/uiforge/v1/batch` | Validate and apply—or stage with `dry_run: true`—up to `256` ops in a single `FScopedTransaction`. |
+| 21 | `POST` | `/uiforge/v1/commit_batch` | Atomically commit the currently staged dry-run batch. |
+| 22 | `POST` | `/uiforge/v1/rollback_batch` | Discard the staged dry-run batch without modifying assets. |
+
+### Optional Dual-Queue Watcher (`MCP/uiforge_motion_watcher.py`)
+A zero-dependency Python 3.10+ loopback helper that watches **both** `/uiforge/v1/presets/motion` and `/uiforge/v1/presets/overlay` pending queues so connected agents can respond automatically:
+```bash
+python MCP/uiforge_motion_watcher.py --host 127.0.0.1 --port 19880 --interval 2.0
+```
 
 ---
 
@@ -241,4 +250,4 @@ Queue an animation request created by the editor's **Ask Agent For More Animatio
 - Keep Editor typography `>= 9pt` and include `"Components/TextWidgetTypes.h"` wherever `UTextLayoutWidget` is accessed.
 - Do not call `PlaySound2D` in non-game editor worlds, commandlets, or tearing-down worlds.
 - Clear Slate container children (`ClearChildren()` / `SetContent(SNullWidget::NullWidget)`) before freeing `FSlateBrush` arrays.
-- Verify plugin compiles cleanly with UnrealBuildTool for Win64 Editor before opening a PR; keep PRs self-contained with zero `/Game/` references.
+- Verify plugin compiles cleanly with UnrealBuildTool for Win64 Editor (locally verified on **UE 5.5 & UE 5.9**; `5.6–5.8` guarded via `ENGINE_MINOR_VERSION`) before opening a PR; keep PRs self-contained with zero `/Game/` references.

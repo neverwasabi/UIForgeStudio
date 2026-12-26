@@ -18,6 +18,7 @@ class FScopedTransaction;
 class IDetailsView;
 class SBox;
 class SButton;
+template <typename OptionType> class SComboBox;
 class SExpandableArea;
 class SSplitter;
 class SVerticalBox;
@@ -59,7 +60,7 @@ enum class EUIForgeDrawerTab : uint8
 	Elements,
 	Materials,
 	Presets,
-	Themes,
+	Themes, // Backs the "PROJECTS" tab (index 0 in left drawer switcher).
 	AI
 };
 
@@ -187,6 +188,8 @@ private:
 	void HandleBridgeStateChanged();
 	void HandleCustomMotionPresetsChanged();
 	void ReloadCustomMotionPresets();
+	void HandleCustomOverlayPresetsChanged();
+	void ReloadCustomOverlayPresets();
 	void ResetPendingTransactions();
 
 	// Element selection & mutations
@@ -227,8 +230,27 @@ private:
 	FReply HandleApplyCustomMotionPreset(FName PresetId);
 	FReply HandleDeleteCustomMotionPreset(FName PresetId);
 	FReply HandleClearCustomMotionPresetsClicked();
+	FReply HandleSaveMotionPackClicked();
+	FReply HandleLoadMotionPackClicked();
+	void OpenAskAgentOverlayModal();
+	void OpenSaveOverlayPresetModal(int32 LayerIndex);
+	FReply HandleApplyCustomOverlayPreset(FName PresetId);
+	FReply HandleDeleteCustomOverlayPreset(FName PresetId);
+	FReply HandleClearCustomOverlayPresetsClicked();
+	FReply HandleSaveOverlayPackClicked();
+	FReply HandleLoadOverlayPackClicked();
+	bool WriteJsonFileAtomically(const FString& FilePath, const FString& JsonText, FString& OutError) const;
 	void OpenCreateProjectModal();
 	void OpenDuplicateVariantModal(const FString& ProjectRootPath);
+	void OpenSaveScreenToProjectModal(const FString& PreselectedProjectRoot = FString());
+	void OpenProjectScreenAsset(const FString& WBPObjectPath, const FString& ProjectRootPath);
+	bool WouldCreateScreenCycle(const FString& ProjectRootPath, const FString& ChildWBPPath, const FString& CandidateParentWBPPath) const;
+	void SetScreenHierarchyLink(const FString& ProjectRootPath, const FString& ChildWBPPath, const FString& ParentWBPPath, const FString& LinkLabel);
+	void OpenLinkScreenChildModal(const FString& ProjectRootPath, const FString& ParentWBPPath);
+	FReply OpenNewScreenWizardWithParent(const FString& OptionalParentWBPPath, const FString& OptionalLinkLabel, const FString& SuggestedName = FString(), const FString& SuggestedStarter = FString(), const FString& ExplicitProjectRootPath = FString());
+	bool SaveCurrentScreenToProject(const FString& ProjectRootPath, FString& OutNewWBPPath, FString& OutNewThemePath, FString& OutError);
+	void SyncScreenPickerWithActiveScreen();
+	void SwitchLeftDrawerTab(int32 TabIndex);
 	void SelectUIProject(const FString& ProjectRootPath);
 	void SelectProjectVariant(const FString& VariantName);
 
@@ -351,8 +373,10 @@ private:
 	TSharedPtr<IDetailsView> ThemeDetailsView;
 
 	// Persistent ComboBox option sources (member-owned so pointers never dangle)
+	TSharedPtr<SComboBox<TSharedPtr<FString>>> ScreenPickerComboBox;
 	TArray<TSharedPtr<FString>> ScreenPickerOptions;
 	TSharedPtr<FString> SelectedScreenPickerOption;
+	TSharedPtr<FString> CustomScreenPickerOption;
 	TArray<TSharedPtr<FString>> SafeAreaOptions;
 	TSharedPtr<FString> SelectedSafeAreaOption;
 	TArray<TSharedPtr<FString>> QuickPresetOptions;
@@ -368,12 +392,14 @@ private:
 	FDelegateHandle ObservedThemeChangedHandle;
 	FDelegateHandle BridgeStateChangedHandle;
 	FDelegateHandle CustomMotionPresetsChangedHandle;
+	FDelegateHandle CustomOverlayPresetsChangedHandle;
 	FDelegateHandle WorldCleanupHandle;
 	FDelegateHandle MapOpenedHandle;
 
 	TArray<TSharedPtr<FString>> AnchorPresetOptions;
 	TMap<FString, EUIForgeAnchorPreset> AnchorPresetLabelMap;
 	TArray<FUIForgeCustomMotionRecipe> CustomMotionPresets;
+	TArray<FUIForgeCustomOverlayPreset> CustomOverlayPresets;
 	TArray<FUIForgeCanvasElementRect> LastCanvasRects;
 	TArray<float> CachedVerticalGuides;
 	TArray<float> CachedHorizontalGuides;
@@ -381,6 +407,7 @@ private:
 	float BarPreviewPercent = 0.75f;
 	FString ActiveUIProjectPath;
 	FString ActiveProjectVariantName;
+	bool bShowDemoThemes = false;
 	bool bShowLegacyPBSamples = false;
 
 	FString CachedThemeName;
@@ -424,6 +451,9 @@ private:
 	// Active Slate popup windows (closed cleanly on tab destroy)
 	TWeakPtr<SWindow> ActiveColorPickerWindow;
 	TWeakPtr<SWindow> ActiveMotionModalWindow;
+	TWeakPtr<SWindow> ActiveOverlayModalWindow;
+	TWeakPtr<SWindow> ActiveSavePresetModalWindow;
+	TWeakPtr<SWindow> ActiveLinkScreenModalWindow;
 
 	// Pre-mutation transactions held during live drags
 	TUniquePtr<FScopedTransaction> PendingColorTx;
