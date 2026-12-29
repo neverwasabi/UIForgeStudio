@@ -54,12 +54,51 @@ FUIForgeElementStyle* UUIForgeThemeDataAsset::FindOrAddElementStyle(FName GroupN
 		return nullptr;
 	}
 
-	if (FUIForgeElementStyle* Existing = FindElementStyleMutable(ElementName))
+	const bool bExplicitGroup = !GroupName.IsNone() && GroupName != FName(TEXT("Default"));
+	const FName TargetGroupName = GroupName.IsNone() ? FName(TEXT("Default")) : GroupName;
+
+	// Locate the first existing occurrence and deduplicate any accidental duplicate keys across groups.
+	int32 FirstGroupIdx = INDEX_NONE;
+	for (int32 GroupIdx = 0; GroupIdx < ScreenGroups.Num(); ++GroupIdx)
 	{
-		return Existing;
+		if (ScreenGroups[GroupIdx].Elements.Contains(ElementName))
+		{
+			if (FirstGroupIdx == INDEX_NONE)
+			{
+				FirstGroupIdx = GroupIdx;
+			}
+			else
+			{
+				ScreenGroups[GroupIdx].Elements.Remove(ElementName);
+			}
+		}
 	}
 
-	const FName TargetGroupName = GroupName.IsNone() ? FName(TEXT("Default")) : GroupName;
+	if (FirstGroupIdx != INDEX_NONE)
+	{
+		// When an explicit non-Default group is requested, move the existing entry into that group
+		// while preserving single-key uniqueness across all ScreenGroups.
+		if (!bExplicitGroup || ScreenGroups[FirstGroupIdx].GroupName == TargetGroupName)
+		{
+			return ScreenGroups[FirstGroupIdx].Elements.Find(ElementName);
+		}
+
+		FUIForgeElementStyle MovedStyle;
+		ScreenGroups[FirstGroupIdx].Elements.RemoveAndCopyValue(ElementName, MovedStyle);
+
+		for (FUIForgeElementGroup& Group : ScreenGroups)
+		{
+			if (Group.GroupName == TargetGroupName)
+			{
+				return &Group.Elements.Add(ElementName, MoveTemp(MovedStyle));
+			}
+		}
+
+		FUIForgeElementGroup& NewGroup = ScreenGroups.AddDefaulted_GetRef();
+		NewGroup.GroupName = TargetGroupName;
+		return &NewGroup.Elements.Add(ElementName, MoveTemp(MovedStyle));
+	}
+
 	for (FUIForgeElementGroup& Group : ScreenGroups)
 	{
 		if (Group.GroupName == TargetGroupName)

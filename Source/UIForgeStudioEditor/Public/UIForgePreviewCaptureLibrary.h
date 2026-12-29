@@ -6,7 +6,6 @@
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Math/Color.h"
 #include "Templates/SubclassOf.h"
-#include "UIForgePBChallengeWidget.h"
 #include "UIForgePreviewCaptureLibrary.generated.h"
 
 class UMaterial;
@@ -67,21 +66,6 @@ public:
 	static bool CaptureTemplateWidgetToPNG(
 		TSubclassOf<UUIForgeTemplateWidget> WidgetClass,
 		UUIForgeThemeDataAsset* Theme,
-		const FString& OutputPNGPath,
-		int32 Width = 1600,
-		int32 Height = 900);
-
-	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Editor")
-	static bool CapturePBChallengeScreenToPNG(
-		TSubclassOf<UUIForgePBChallengeWidget> WidgetClass,
-		UUIForgeThemeDataAsset* Theme,
-		EUIForgePBChallengeScreen Screen,
-		bool bPvPLocked,
-		float PvEHover,
-		float PvEPress,
-		float PvPHover,
-		float PvPPress,
-		float SheenProgress,
 		const FString& OutputPNGPath,
 		int32 Width = 1600,
 		int32 Height = 900);

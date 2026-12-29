@@ -166,7 +166,8 @@ struct UIFORGESTUDIO_API FUIForgeCustomMotionTerm
 		meta = (ClampMin = "-200.0", ClampMax = "200.0"))
 	float Amp = 0.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Motion Recipe")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Motion Recipe",
+		meta = (ClampMin = "-100.0", ClampMax = "100.0"))
 	float Phase = 0.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Motion Recipe",
@@ -277,7 +278,8 @@ struct UIFORGESTUDIO_API FUIForgeFXLayer
 	bool bIsOverlayEffect = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UIForge|FX",
-		meta = (ToolTip = "Extra padding in pixels around each side of the widget so auras/rays adapt to any widget size."))
+		meta = (ClampMin = "-256.0", ClampMax = "512.0", Delta = "1.0",
+			ToolTip = "Extra padding in pixels around each side of the widget (-256..512; negative shrinks inward to hug transparent borders, positive expands outward)."))
 	FVector2D OverlayPadding = FVector2D(24.0f, 24.0f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UIForge|FX",
@@ -289,6 +291,10 @@ struct UIFORGESTUDIO_API FUIForgeFXLayer
 		meta = (ClampMin = "0.0", ClampMax = "1.0", Delta = "0.02",
 			ToolTip = "Edge feather/softness parameter pushed to adaptive overlay/aura shaders."))
 	float OverlayFeather = 0.35f;
+
+	/** Aspect-corrected rounded-rectangle cutout radius (0.0 = sharp rectangle, 0.5 = pill/circle cutout). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UI Forge|Overlay", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+	float OverlayCornerRadius = 0.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UIForge|FX",
 		meta = (ToolTip = "Color tint pushed to Color and TintColor parameters on adaptive overlay/aura shaders."))
@@ -599,6 +605,10 @@ struct UIFORGESTUDIO_API FUIForgeElementStyle
 	TEnumAsByte<ETextJustify::Type> TextJustification = ETextJustify::Left;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "05. Text Styling (TextBlock)",
+		meta = (ToolTip = "When enabled, explicitly overrides the TextBlock's AutoWrapText setting (allowing themes to turn wrapping OFF even when the base widget had it ON)."))
+	bool bOverrideAutoWrapText = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "05. Text Styling (TextBlock)",
 		meta = (ToolTip = "Enables automatic multi-line text wrapping on UTextBlock widgets."))
 	bool bAutoWrapText = false;
 
@@ -653,6 +663,7 @@ struct UIFORGESTUDIO_API FUIForgeRegisteredWidget
 	FVector2D BaseAlignment = FVector2D::ZeroVector;
 	FVector2D BaseCanvasPos = FVector2D::ZeroVector;
 	FVector2D BaseSize = FVector2D::ZeroVector;
+	FMargin BaseCanvasOffsets = FMargin(0.0f);
 	bool bBaseAutoSize = false;
 	FVector2D BaseRenderTranslation = FVector2D::ZeroVector;
 	FVector2D BaseRenderScale = FVector2D(1.0f, 1.0f);
@@ -686,6 +697,8 @@ struct UIFORGESTUDIO_API FUIForgeRegisteredWidget
 	UPROPERTY()
 	FButtonStyle BaseButtonStyle;
 
+	FMargin BasePressedPadding = FMargin(0.0f);
+
 	UPROPERTY()
 	FProgressBarStyle BaseProgressBarStyle;
 
@@ -706,6 +719,7 @@ struct UIFORGESTUDIO_API FUIForgeRegisteredWidget
 	bool bBaseAutoWrapText = false;
 
 	double LastPressTimeSec = -1000.0;
+	bool bSuppressCurrentPress = false;
 	bool bWasButtonHovered = false;
 	bool bWasButtonPressed = false;
 	bool bHadKeyboardFocus = false;
@@ -724,7 +738,7 @@ struct UIFORGESTUDIO_API FUIForgeRegisteredWidget
 	float CurrentFillPercent = 1.0f;
 	float CurrentDamageFlash = 0.0f;
 	float IdlePulsePhase = 0.0f;
-	float FXAnimTime = 0.0f;
+	double FXAnimTime = 0.0;
 	FVector2D LastAppliedScale = FVector2D(1.0f, 1.0f);
 	FVector2D LastAppliedTranslation = FVector2D::ZeroVector;
 	bool bNeedsElementHiddenReset = false;

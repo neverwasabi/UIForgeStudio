@@ -8,21 +8,42 @@
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/CheckBox.h"
+#include "Components/EditableTextBox.h"
+#include "Components/HorizontalBox.h"
 #include "Components/Image.h"
+#include "Components/Overlay.h"
+#include "Components/PanelWidget.h"
 #include "Components/ProgressBar.h"
+#include "Components/SafeZone.h"
+#include "Components/SafeZoneSlot.h"
+#include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
+#include "Components/Slider.h"
 #include "Components/TextBlock.h"
+#include "Components/TextWidgetTypes.h"
+#include "Components/VerticalBox.h"
 #include "Components/Widget.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Engine/Texture2D.h"
+#include "HAL/PlatformTime.h"
 #include "HttpPath.h"
 #include "HttpServerModule.h"
 #include "HttpServerRequest.h"
 #include "HttpServerResponse.h"
 #include "IHttpRouter.h"
 #include "IPAddress.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/KismetEditorUtilities.h"
+#include "Runtime/Launch/Resources/Version.h"
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 9
+#include "Materials/MaterialParameters.h"
+#else
 #include "MaterialTypes.h"
+#endif
 #include "Materials/MaterialInterface.h"
 #include "Misc/Char.h"
 #include "Misc/DateTime.h"
@@ -32,10 +53,12 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "Sound/SoundBase.h"
+#include "Styling/SlateColor.h"
 #include "UIForgeEditorSettings.h"
 #include "UIForgeStudioEditorModule.h"
 #include "UIForgeStudioHelpers.h"
 #include "UIForgeThemeDataAsset.h"
+#include "UIForgeWidgetTreeHelper.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 #include "WidgetBlueprint.h"
@@ -74,6 +97,183 @@ namespace UIForgeMCPPrivate
 		}
 
 		return !FName(*NameStr).IsNone();
+	}
+
+	bool IsValidGroupName(const FString& GroupStr)
+	{
+		if (GroupStr.IsEmpty() || GroupStr.Len() > 128)
+		{
+			return false;
+		}
+		if (GroupStr.Contains(TEXT("..")) || GroupStr.Contains(TEXT("/")) || GroupStr.Contains(TEXT("\\"))
+			|| GroupStr.Contains(TEXT("\"")) || GroupStr.Contains(TEXT("'")))
+		{
+			return false;
+		}
+
+		for (const TCHAR Ch : GroupStr)
+		{
+			if (Ch < 0x20 || Ch == 0x7F || Ch >= 0x80)
+			{
+				return false;
+			}
+			const bool bAllowed = FChar::IsAlnum(Ch) || Ch == TEXT('_') || Ch == TEXT('-')
+				|| Ch == TEXT(' ') || Ch == TEXT('.') || Ch == TEXT('&');
+			if (!bAllowed)
+			{
+				return false;
+			}
+		}
+
+		return !FName(*GroupStr).IsNone();
+	}
+
+	bool TryGetFiniteNumberStrict(const TSharedPtr<FJsonObject>& Obj, const TCHAR* Key, float MinVal, float MaxVal, bool& bOutPresent, float& OutVal, FString& OutError)
+	{
+		bOutPresent = false;
+		if (!Obj.IsValid() || !Obj->HasField(Key))
+		{
+			return true;
+		}
+		double Raw = 0.0;
+		if (!Obj->TryGetNumberField(Key, Raw))
+		{
+			OutError = FString::Printf(TEXT("Field '%s' must be a number."), Key);
+			return false;
+		}
+		const float FVal = static_cast<float>(Raw);
+		if (!FMath::IsFinite(FVal) || FVal < MinVal || FVal > MaxVal)
+		{
+			OutError = FString::Printf(TEXT("Field '%s' value %.4f is out of range [%.2f, %.2f]."), Key, FVal, MinVal, MaxVal);
+			return false;
+		}
+		bOutPresent = true;
+		OutVal = FVal;
+		return true;
+	}
+
+	bool JsonToVector2DStrict(const TSharedPtr<FJsonValue>& Val, FVector2D& OutVec, float MinVal, float MaxVal, const TCHAR* FieldName, FString& OutError)
+	{
+		if (!Val.IsValid())
+		{
+			OutError = FString::Printf(TEXT("Invalid '%s'; expected number, {x,y}, or [x,y]."), FieldName);
+			return false;
+		}
+		auto CheckRange = [MinVal, MaxVal, FieldName, &OutError](double RawX, double RawY, FVector2D& Dst) -> bool
+		{
+			const float FX = static_cast<float>(RawX);
+			const float FY = static_cast<float>(RawY);
+			if (!FMath::IsFinite(FX) || !FMath::IsFinite(FY) || FX < MinVal || FX > MaxVal || FY < MinVal || FY > MaxVal)
+			{
+				OutError = FString::Printf(TEXT("Field '%s' value (%.3f, %.3f) is out of range [%.2f, %.2f]."), FieldName, FX, FY, MinVal, MaxVal);
+				return false;
+			}
+			Dst = FVector2D(FX, FY);
+			return true;
+		};
+		if (Val->Type == EJson::Number)
+		{
+			const double U = Val->AsNumber();
+			return CheckRange(U, U, OutVec);
+		}
+		if (Val->Type == EJson::Object)
+		{
+			const TSharedPtr<FJsonObject>& Obj = Val->AsObject();
+			double X = OutVec.X;
+			double Y = OutVec.Y;
+			if (Obj->HasField(TEXT("x")) && !Obj->TryGetNumberField(TEXT("x"), X))
+			{
+				OutError = FString::Printf(TEXT("Field '%s.x' must be a number."), FieldName);
+				return false;
+			}
+			if (Obj->HasField(TEXT("y")) && !Obj->TryGetNumberField(TEXT("y"), Y))
+			{
+				OutError = FString::Printf(TEXT("Field '%s.y' must be a number."), FieldName);
+				return false;
+			}
+			return CheckRange(X, Y, OutVec);
+		}
+		if (Val->Type == EJson::Array)
+		{
+			const TArray<TSharedPtr<FJsonValue>>& Arr = Val->AsArray();
+			if (Arr.Num() >= 2 && Arr[0].IsValid() && Arr[1].IsValid())
+			{
+				double X = OutVec.X, Y = OutVec.Y;
+				if (!Arr[0]->TryGetNumber(X) || !Arr[1]->TryGetNumber(Y))
+				{
+					OutError = FString::Printf(TEXT("Field '%s' array elements must be numbers."), FieldName);
+					return false;
+				}
+				return CheckRange(X, Y, OutVec);
+			}
+		}
+		OutError = FString::Printf(TEXT("Invalid '%s'; expected number, {x,y}, or [x,y]."), FieldName);
+		return false;
+	}
+
+	bool JsonToMarginStrict(const TSharedPtr<FJsonValue>& Val, FMargin& OutMargin, float MinVal, float MaxVal, const TCHAR* FieldName, FString& OutError)
+	{
+		if (!Val.IsValid())
+		{
+			OutError = FString::Printf(TEXT("Invalid '%s'; expected number, [h,v], [l,t,r,b], or {left,top,right,bottom}."), FieldName);
+			return false;
+		}
+		auto CheckSide = [MinVal, MaxVal, FieldName, &OutError](double Raw, float& Dst) -> bool
+		{
+			const float FV = static_cast<float>(Raw);
+			if (!FMath::IsFinite(FV) || FV < MinVal || FV > MaxVal)
+			{
+				OutError = FString::Printf(TEXT("Field '%s' side value %.4f is out of range [%.2f, %.2f]."), FieldName, FV, MinVal, MaxVal);
+				return false;
+			}
+			Dst = FV;
+			return true;
+		};
+		float L = OutMargin.Left, T = OutMargin.Top, R = OutMargin.Right, B = OutMargin.Bottom;
+		if (Val->Type == EJson::Number)
+		{
+			if (!CheckSide(Val->AsNumber(), L)) { return false; }
+			OutMargin = FMargin(L);
+			return true;
+		}
+		if (Val->Type == EJson::Object)
+		{
+			const TSharedPtr<FJsonObject>& Obj = Val->AsObject();
+			double DL = L, DT = T, DR = R, DB = B;
+			if (Obj->HasField(TEXT("left")) && !Obj->TryGetNumberField(TEXT("left"), DL)) { OutError = FString::Printf(TEXT("Field '%s.left' must be a number."), FieldName); return false; }
+			if (Obj->HasField(TEXT("top")) && !Obj->TryGetNumberField(TEXT("top"), DT)) { OutError = FString::Printf(TEXT("Field '%s.top' must be a number."), FieldName); return false; }
+			if (Obj->HasField(TEXT("right")) && !Obj->TryGetNumberField(TEXT("right"), DR)) { OutError = FString::Printf(TEXT("Field '%s.right' must be a number."), FieldName); return false; }
+			if (Obj->HasField(TEXT("bottom")) && !Obj->TryGetNumberField(TEXT("bottom"), DB)) { OutError = FString::Printf(TEXT("Field '%s.bottom' must be a number."), FieldName); return false; }
+			if (!CheckSide(DL, L) || !CheckSide(DT, T) || !CheckSide(DR, R) || !CheckSide(DB, B)) { return false; }
+			OutMargin = FMargin(L, T, R, B);
+			return true;
+		}
+		if (Val->Type == EJson::Array)
+		{
+			const TArray<TSharedPtr<FJsonValue>>& Arr = Val->AsArray();
+			if (Arr.Num() == 2 && Arr[0].IsValid() && Arr[1].IsValid())
+			{
+				double DH = L, DV = T;
+				if (!Arr[0]->TryGetNumber(DH) || !Arr[1]->TryGetNumber(DV)) { OutError = FString::Printf(TEXT("Field '%s' array elements must be numbers."), FieldName); return false; }
+				if (!CheckSide(DH, L) || !CheckSide(DV, T)) { return false; }
+				OutMargin = FMargin(L, T);
+				return true;
+			}
+			if (Arr.Num() >= 4 && Arr[0].IsValid() && Arr[1].IsValid() && Arr[2].IsValid() && Arr[3].IsValid())
+			{
+				double DL = L, DT = T, DR = R, DB = B;
+				if (!Arr[0]->TryGetNumber(DL) || !Arr[1]->TryGetNumber(DT) || !Arr[2]->TryGetNumber(DR) || !Arr[3]->TryGetNumber(DB))
+				{
+					OutError = FString::Printf(TEXT("Field '%s' array elements must be numbers."), FieldName);
+					return false;
+				}
+				if (!CheckSide(DL, L) || !CheckSide(DT, T) || !CheckSide(DR, R) || !CheckSide(DB, B)) { return false; }
+				OutMargin = FMargin(L, T, R, B);
+				return true;
+			}
+		}
+		OutError = FString::Printf(TEXT("Invalid '%s'; expected number, [h,v], [l,t,r,b], or {left,top,right,bottom}."), FieldName);
+		return false;
 	}
 
 	FString FindHeaderValueCaseInsensitive(const TMap<FString, TArray<FString>>& Headers, const FString& TargetName)
@@ -126,6 +326,12 @@ namespace UIForgeMCPPrivate
 		if (!Val.IsValid())
 		{
 			return false;
+		}
+		if (Val->Type == EJson::Number)
+		{
+			const float Uniform = SanitizeFiniteClamp(Val->AsNumber(), OutVec.X, MinVal, MaxVal);
+			OutVec = FVector2D(Uniform, Uniform);
+			return true;
 		}
 		if (Val->Type == EJson::Object)
 		{
@@ -305,16 +511,7 @@ namespace UIForgeMCPPrivate
 
 	bool StringToGenrePack(const FString& InStr, EUIForgeGenrePack& OutGenre)
 	{
-		if (const UEnum* EnumPtr = StaticEnum<EUIForgeGenrePack>())
-		{
-			const int64 FoundVal = EnumPtr->GetValueByNameString(InStr, EGetByNameFlags::None);
-			if (FoundVal != INDEX_NONE)
-			{
-				OutGenre = static_cast<EUIForgeGenrePack>(FoundVal);
-				return true;
-			}
-		}
-		return false;
+		return FUIForgePresetCatalog::StringToGenrePack(InStr, OutGenre);
 	}
 
 	TSharedPtr<FJsonObject> MotionRecipeToJson(const FUIForgeCustomMotionRecipe& Recipe)
@@ -357,6 +554,7 @@ namespace UIForgeMCPPrivate
 		Obj->SetNumberField(TEXT("opacity"), Preset.Opacity);
 		Obj->SetNumberField(TEXT("scale"), Preset.Scale);
 		Obj->SetNumberField(TEXT("feather"), Preset.Feather);
+		Obj->SetNumberField(TEXT("corner_radius"), Preset.CornerRadius);
 		Obj->SetNumberField(TEXT("z_offset"), Preset.ZOffset);
 		return Obj;
 	}
@@ -394,6 +592,12 @@ namespace UIForgeMCPPrivate
 		Obj->SetNumberField(TEXT("Intensity"), Layer.Intensity);
 		Obj->SetObjectField(TEXT("TintColor"), ColorToJson(Layer.TintColor));
 		Obj->SetNumberField(TEXT("ZOffset"), Layer.ZOffset);
+		Obj->SetBoolField(TEXT("bIsOverlayEffect"), Layer.bIsOverlayEffect);
+		Obj->SetObjectField(TEXT("OverlayPadding"), Vector2DToJson(Layer.OverlayPadding));
+		Obj->SetNumberField(TEXT("OverlayScale"), Layer.OverlayScale);
+		Obj->SetNumberField(TEXT("OverlayFeather"), Layer.OverlayFeather);
+		Obj->SetNumberField(TEXT("OverlayCornerRadius"), Layer.OverlayCornerRadius);
+		Obj->SetObjectField(TEXT("OverlayColor"), ColorToJson(Layer.OverlayColor));
 		if (Layer.LayerType == EUIForgeFXLayerType::CustomMotion || Layer.CustomMotionRecipe.Terms.Num() > 0)
 		{
 			Obj->SetObjectField(TEXT("CustomMotionRecipe"), MotionRecipeToJson(Layer.CustomMotionRecipe));
@@ -455,6 +659,9 @@ namespace UIForgeMCPPrivate
 		Obj->SetObjectField(TEXT("OutlineColor"), ColorToJson(Style.OutlineColor));
 		Obj->SetBoolField(TEXT("bOverrideJustification"), Style.bOverrideJustification);
 		Obj->SetStringField(TEXT("TextJustification"), TextJustifyToString(Style.TextJustification));
+		Obj->SetBoolField(TEXT("bOverrideAutoWrapText"), Style.bOverrideAutoWrapText);
+		Obj->SetBoolField(TEXT("bAutoWrapText"), Style.bAutoWrapText);
+		Obj->SetBoolField(TEXT("bAutoShrinkText"), Style.bAutoShrinkText);
 
 		// Nested blocks: nine_slice_px, material_fx, audio, accessibility
 		TSharedPtr<FJsonObject> NineSlicePxObj = MakeShared<FJsonObject>();
@@ -487,6 +694,7 @@ namespace UIForgeMCPPrivate
 		AccessObj->SetObjectField(TEXT("FocusRingColor"), ColorToJson(Style.FocusRingColor));
 		AccessObj->SetBoolField(TEXT("bEnableDoubleTapGuard"), Style.bEnableDoubleTapGuard);
 		AccessObj->SetNumberField(TEXT("DoubleTapCooldownSec"), Style.DoubleTapCooldownSec);
+		AccessObj->SetBoolField(TEXT("bOverrideAutoWrapText"), Style.bOverrideAutoWrapText);
 		AccessObj->SetBoolField(TEXT("bAutoWrapText"), Style.bAutoWrapText);
 		AccessObj->SetBoolField(TEXT("bAutoShrinkText"), Style.bAutoShrinkText);
 		Obj->SetObjectField(TEXT("accessibility"), AccessObj);
@@ -688,6 +896,319 @@ namespace UIForgeMCPPrivate
 		Keys.Sort();
 		return FString::Join(Keys, TEXT(", "));
 	}
+
+	bool IsReservedWidgetName(const FString& NameStr)
+	{
+		if (NameStr.Equals(TEXT("RootCanvas"), ESearchCase::IgnoreCase)
+			|| NameStr.Equals(TEXT("RootSafeZone"), ESearchCase::IgnoreCase)
+			|| NameStr.Equals(TEXT("SafeZone_Root"), ESearchCase::IgnoreCase)
+			|| NameStr.Equals(TEXT("None"), ESearchCase::IgnoreCase)
+			|| NameStr.Equals(TEXT("WidgetTree"), ESearchCase::IgnoreCase)
+			|| NameStr.Equals(TEXT("Self"), ESearchCase::IgnoreCase)
+			|| NameStr.Equals(TEXT("Slot"), ESearchCase::IgnoreCase))
+		{
+			return true;
+		}
+		return FUIForgePresetCatalog::IsWindowsReservedName(NameStr);
+	}
+
+	bool IsMutableGamePackage(const UObject* Obj)
+	{
+		if (!IsValid(Obj))
+		{
+			return false;
+		}
+		UPackage* Pkg = Obj->GetOutermost();
+		return IsValid(Pkg)
+			&& Pkg != GetTransientPackage()
+			&& !Pkg->HasAnyFlags(RF_Transient)
+			&& Pkg->GetName().StartsWith(TEXT("/Game/"));
+	}
+
+	bool IsValidBlueprintWidgetName(const FString& NameStr)
+	{
+		if (NameStr.IsEmpty() || NameStr.Len() > 128)
+		{
+			return false;
+		}
+		const TCHAR First = NameStr[0];
+		if (!((First >= TEXT('A') && First <= TEXT('Z'))
+			|| (First >= TEXT('a') && First <= TEXT('z'))
+			|| First == TEXT('_')))
+		{
+			return false;
+		}
+		for (int32 i = 1; i < NameStr.Len(); ++i)
+		{
+			const TCHAR Ch = NameStr[i];
+			const bool bAsciiAlnum = (Ch >= TEXT('A') && Ch <= TEXT('Z'))
+				|| (Ch >= TEXT('a') && Ch <= TEXT('z'))
+				|| (Ch >= TEXT('0') && Ch <= TEXT('9'))
+				|| Ch == TEXT('_');
+			if (!bAsciiAlnum)
+			{
+				return false;
+			}
+		}
+		return !FName(*NameStr).IsNone();
+	}
+
+	inline void SyncMissingWidgetGuids(UWidgetBlueprint* WBP)
+	{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 6
+		if (!IsValid(WBP) || !IsValid(WBP->WidgetTree)) { return; }
+		WBP->WidgetTree->ForEachWidget([WBP](UWidget* W)
+		{
+			if (IsValid(W))
+			{
+				const FName WidgetName = W->GetFName();
+				if (!WidgetName.IsNone() && !WBP->WidgetVariableNameToGuidMap.Contains(WidgetName))
+				{
+					WBP->OnVariableAdded(WidgetName);
+				}
+			}
+		});
+#endif
+	}
+
+	inline void NotifyWidgetRemoved(UWidgetBlueprint* WBP, FName OldName)
+	{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 6
+		if (IsValid(WBP) && !OldName.IsNone() && WBP->WidgetVariableNameToGuidMap.Contains(OldName))
+		{
+			WBP->OnVariableRemoved(OldName);
+		}
+#endif
+	}
+
+	enum class EMCPAddWidgetKind : uint8
+	{
+		Panel,
+		Button,
+		Text,
+		Image,
+		Bar,
+		Overlay,
+		HorizontalBox,
+		VerticalBox,
+		SizeBox,
+		ScrollBox,
+		Slider,
+		CheckBox,
+		TextInput
+	};
+
+	bool ParseWidgetKind(
+		const FString& InType,
+		EMCPAddWidgetKind& OutKind,
+		FString& OutCanonicalName,
+		FString& OutDefaultPrefix,
+		FVector2D& OutDefaultSize,
+		FName& OutSemanticGroup)
+	{
+		const FString Trimmed = InType.TrimStartAndEnd();
+		if (Trimmed.Equals(TEXT("Panel"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::Panel;
+			OutCanonicalName = TEXT("Panel");
+			OutDefaultPrefix = TEXT("Panel");
+			OutDefaultSize = FVector2D(260.0f, 160.0f);
+			OutSemanticGroup = FName(TEXT("01. Panels & Cards"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("Button"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::Button;
+			OutCanonicalName = TEXT("Button");
+			OutDefaultPrefix = TEXT("Btn");
+			OutDefaultSize = FVector2D(180.0f, 56.0f);
+			OutSemanticGroup = FName(TEXT("02. Buttons"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("Text"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::Text;
+			OutCanonicalName = TEXT("Text");
+			OutDefaultPrefix = TEXT("Txt");
+			OutDefaultSize = FVector2D(180.0f, 36.0f);
+			OutSemanticGroup = FName(TEXT("05. Text Labels"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("Image"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::Image;
+			OutCanonicalName = TEXT("Image");
+			OutDefaultPrefix = TEXT("Img");
+			OutDefaultSize = FVector2D(160.0f, 160.0f);
+			OutSemanticGroup = FName(TEXT("04. Images & Icons"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("Bar"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::Bar;
+			OutCanonicalName = TEXT("Bar");
+			OutDefaultPrefix = TEXT("Bar");
+			OutDefaultSize = FVector2D(280.0f, 24.0f);
+			OutSemanticGroup = FName(TEXT("03. Bars & Gauges"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("Overlay"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::Overlay;
+			OutCanonicalName = TEXT("Overlay");
+			OutDefaultPrefix = TEXT("Overlay");
+			OutDefaultSize = FVector2D(260.0f, 160.0f);
+			OutSemanticGroup = FName(TEXT("06. Containers & Inputs"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("HorizontalBox"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::HorizontalBox;
+			OutCanonicalName = TEXT("HorizontalBox");
+			OutDefaultPrefix = TEXT("HBox");
+			OutDefaultSize = FVector2D(360.0f, 72.0f);
+			OutSemanticGroup = FName(TEXT("06. Containers & Inputs"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("VerticalBox"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::VerticalBox;
+			OutCanonicalName = TEXT("VerticalBox");
+			OutDefaultPrefix = TEXT("VBox");
+			OutDefaultSize = FVector2D(260.0f, 220.0f);
+			OutSemanticGroup = FName(TEXT("06. Containers & Inputs"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("SizeBox"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::SizeBox;
+			OutCanonicalName = TEXT("SizeBox");
+			OutDefaultPrefix = TEXT("SizeBox");
+			OutDefaultSize = FVector2D(200.0f, 120.0f);
+			OutSemanticGroup = FName(TEXT("06. Containers & Inputs"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("ScrollBox"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::ScrollBox;
+			OutCanonicalName = TEXT("ScrollBox");
+			OutDefaultPrefix = TEXT("ScrollBox");
+			OutDefaultSize = FVector2D(320.0f, 260.0f);
+			OutSemanticGroup = FName(TEXT("06. Containers & Inputs"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("Slider"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::Slider;
+			OutCanonicalName = TEXT("Slider");
+			OutDefaultPrefix = TEXT("Slider");
+			OutDefaultSize = FVector2D(240.0f, 32.0f);
+			OutSemanticGroup = FName(TEXT("06. Containers & Inputs"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("CheckBox"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::CheckBox;
+			OutCanonicalName = TEXT("CheckBox");
+			OutDefaultPrefix = TEXT("CheckBox");
+			OutDefaultSize = FVector2D(40.0f, 40.0f);
+			OutSemanticGroup = FName(TEXT("06. Containers & Inputs"));
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("TextInput"), ESearchCase::IgnoreCase))
+		{
+			OutKind = EMCPAddWidgetKind::TextInput;
+			OutCanonicalName = TEXT("TextInput");
+			OutDefaultPrefix = TEXT("Input");
+			OutDefaultSize = FVector2D(280.0f, 44.0f);
+			OutSemanticGroup = FName(TEXT("06. Containers & Inputs"));
+			return true;
+		}
+		return false;
+	}
+
+	bool ParseCanvasAnchorLayout(
+		const FString& InAnchor,
+		FAnchors& OutAnchors,
+		FVector2D& OutAlignment,
+		bool& bOutStretchFill,
+		FString& OutCanonicalName)
+	{
+		const FString Trimmed = InAnchor.TrimStartAndEnd();
+		bOutStretchFill = false;
+		if (Trimmed.Equals(TEXT("TopLeft"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(0.0f, 0.0f, 0.0f, 0.0f);
+			OutAlignment = FVector2D(0.0f, 0.0f);
+			OutCanonicalName = TEXT("TopLeft");
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("TopCenter"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(0.5f, 0.0f, 0.5f, 0.0f);
+			OutAlignment = FVector2D(0.5f, 0.0f);
+			OutCanonicalName = TEXT("TopCenter");
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("TopRight"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(1.0f, 0.0f, 1.0f, 0.0f);
+			OutAlignment = FVector2D(1.0f, 0.0f);
+			OutCanonicalName = TEXT("TopRight");
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("CenterLeft"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(0.0f, 0.5f, 0.0f, 0.5f);
+			OutAlignment = FVector2D(0.0f, 0.5f);
+			OutCanonicalName = TEXT("CenterLeft");
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("Center"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(0.5f, 0.5f, 0.5f, 0.5f);
+			OutAlignment = FVector2D(0.5f, 0.5f);
+			OutCanonicalName = TEXT("Center");
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("CenterRight"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(1.0f, 0.5f, 1.0f, 0.5f);
+			OutAlignment = FVector2D(1.0f, 0.5f);
+			OutCanonicalName = TEXT("CenterRight");
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("BottomLeft"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(0.0f, 1.0f, 0.0f, 1.0f);
+			OutAlignment = FVector2D(0.0f, 1.0f);
+			OutCanonicalName = TEXT("BottomLeft");
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("BottomCenter"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(0.5f, 1.0f, 0.5f, 1.0f);
+			OutAlignment = FVector2D(0.5f, 1.0f);
+			OutCanonicalName = TEXT("BottomCenter");
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("BottomRight"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(1.0f, 1.0f, 1.0f, 1.0f);
+			OutAlignment = FVector2D(1.0f, 1.0f);
+			OutCanonicalName = TEXT("BottomRight");
+			return true;
+		}
+		if (Trimmed.Equals(TEXT("StretchFill"), ESearchCase::IgnoreCase))
+		{
+			OutAnchors = FAnchors(0.0f, 0.0f, 1.0f, 1.0f);
+			OutAlignment = FVector2D(0.0f, 0.0f);
+			bOutStretchFill = true;
+			OutCanonicalName = TEXT("StretchFill");
+			return true;
+		}
+		return false;
+	}
 }
 
 void UUIForgeMCPEditorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -780,10 +1301,14 @@ void UUIForgeMCPEditorSubsystem::StartBridge()
 	BindRoute(TEXT("/uiforge/v1/ping"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandlePing);
 	BindRoute(TEXT("/uiforge/v1/catalog"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleCatalog);
 	BindRoute(TEXT("/uiforge/v1/themes"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleListThemes);
+	BindRoute(TEXT("/uiforge/v1/materials"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleListMaterials);
+	BindRoute(TEXT("/uiforge/v1/textures"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleListTextures);
+	BindRoute(TEXT("/uiforge/v1/pending_batch"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleGetPendingBatch);
 	BindRoute(TEXT("/uiforge/v1/presets"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleListPresets);
 	BindRoute(TEXT("/uiforge/v1/inspect_theme"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleInspectTheme);
 	BindRoute(TEXT("/uiforge/v1/scan_widget"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleScanWidget);
 	BindRoute(TEXT("/uiforge/v1/set_element_style"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleSetElementStyle);
+	BindRoute(TEXT("/uiforge/v1/remove_element_style"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRemoveElementStyle);
 	BindRoute(TEXT("/uiforge/v1/set_global_settings"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleSetGlobalSettings);
 	BindRoute(TEXT("/uiforge/v1/save_theme"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleSaveTheme);
 
@@ -793,16 +1318,39 @@ void UUIForgeMCPEditorSubsystem::StartBridge()
 	BindRoute(TEXT("/uiforge/v1/rollback_batch"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRollbackBatch);
 	BindRoute(TEXT("/uiforge/v1/add_fx_layer"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAddFXLayer);
 	BindRoute(TEXT("/uiforge/v1/remove_fx_layer"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRemoveFXLayer);
+	BindRoute(TEXT("/uiforge/v1/clear_fx_layers"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleClearFXLayers);
 	BindRoute(TEXT("/uiforge/v1/apply_quick_preset"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleApplyQuickPreset);
+	BindRoute(TEXT("/uiforge/v1/apply_overlay_preset"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleApplyOverlayPreset);
+	BindRoute(TEXT("/uiforge/v1/apply_custom_motion_preset"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleApplyCustomMotionPreset);
 
 	// Custom motion presets, overlay presets & UI project routes
 	BindRoute(TEXT("/uiforge/v1/presets/motion"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleGetMotionPresets);
 	BindRoute(TEXT("/uiforge/v1/presets/motion"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAddMotionPresets);
 	BindRoute(TEXT("/uiforge/v1/presets/motion/request"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRequestMotionPresets);
+	BindRoute(TEXT("/uiforge/v1/presets/motion/delete"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleDeleteMotionPreset);
 	BindRoute(TEXT("/uiforge/v1/presets/overlay"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleGetOverlayPresets);
 	BindRoute(TEXT("/uiforge/v1/presets/overlay"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAddOverlayPresets);
 	BindRoute(TEXT("/uiforge/v1/presets/overlay/request"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRequestOverlayPresets);
+	BindRoute(TEXT("/uiforge/v1/presets/overlay/delete"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleDeleteOverlayPreset);
 	BindRoute(TEXT("/uiforge/v1/projects"), EHttpServerRequestVerbs::VERB_GET, &UUIForgeMCPEditorSubsystem::HandleListProjects);
+	BindRoute(TEXT("/uiforge/v1/projects/create"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleCreateProject);
+	BindRoute(TEXT("/uiforge/v1/projects/duplicate_variant"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleDuplicateProjectVariant);
+
+	// Audit & SafeZone routes
+	BindRoute(TEXT("/uiforge/v1/audit/checklist"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAuditChecklist);
+	BindRoute(TEXT("/uiforge/v1/audit/contrast"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAuditContrast);
+	BindRoute(TEXT("/uiforge/v1/audit/auto_fix_contrast"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAuditAutoFixContrast);
+	BindRoute(TEXT("/uiforge/v1/audit/binding"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAuditBinding);
+	BindRoute(TEXT("/uiforge/v1/wrap_safe_zone"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleWrapSafeZone);
+
+	// Live WidgetTree CRUD routes
+	BindRoute(TEXT("/uiforge/v1/inspect_widget_tree"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleInspectWidgetTree);
+	BindRoute(TEXT("/uiforge/v1/add_widget"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleAddWidget);
+	BindRoute(TEXT("/uiforge/v1/remove_widget"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRemoveWidget);
+	BindRoute(TEXT("/uiforge/v1/duplicate_widget"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleDuplicateWidget);
+	BindRoute(TEXT("/uiforge/v1/rename_widget"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleRenameWidget);
+	BindRoute(TEXT("/uiforge/v1/reparent_widget"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleReparentWidget);
+	BindRoute(TEXT("/uiforge/v1/save_widget"), EHttpServerRequestVerbs::VERB_POST, &UUIForgeMCPEditorSubsystem::HandleSaveWidget);
 
 	// UE 5.5 HTTPServerModule requires StartAllListeners() to activate the loopback router bound above.
 	HttpServerModule.StartAllListeners();
@@ -834,6 +1382,7 @@ void UUIForgeMCPEditorSubsystem::StopBridge()
 	if (bWasRunning)
 	{
 		AppendLog(TEXT("BRIDGE"), TEXT("STOPPED"), TEXT("HTTP bridge stopped"));
+		UE_LOG(LogUIForgeStudioEditor, Log, TEXT("UI Forge Studio MCP HTTP bridge stopped."));
 		OnBridgeStateChanged.Broadcast();
 	}
 }
@@ -842,6 +1391,12 @@ void UUIForgeMCPEditorSubsystem::ClearRequestLogs()
 {
 	RecentLogs.Reset();
 	OnBridgeStateChanged.Broadcast();
+}
+
+bool UUIForgeMCPEditorSubsystem::HasRecentAgentActivity(double MaxAgeSeconds) const
+{
+	return LastAgentPollTimeSeconds > 0.0
+		&& (FPlatformTime::Seconds() - LastAgentPollTimeSeconds) <= MaxAgeSeconds;
 }
 
 void UUIForgeMCPEditorSubsystem::AppendLog(const FString& Path, const FString& Status, const FString& Detail, bool bIsError, bool bIsDryRun)
@@ -871,7 +1426,7 @@ void UUIForgeMCPEditorSubsystem::StageSinglePendingOp(const FString& ThemePath, 
 	OnBridgeStateChanged.Broadcast();
 }
 
-bool UUIForgeMCPEditorSubsystem::CommitPendingBatch(FString& OutError, int32& OutAppliedCount)
+bool UUIForgeMCPEditorSubsystem::CommitPendingBatch(FString& OutError, int32& OutAppliedCount, bool bAllowPluginContent)
 {
 	OutAppliedCount = 0;
 	if (!HasPendingBatch())
@@ -894,29 +1449,59 @@ bool UUIForgeMCPEditorSubsystem::CommitPendingBatch(FString& OutError, int32& Ou
 		return false;
 	}
 
+	if (PendingBatchThemePath.StartsWith(TEXT("/UIForgeStudio/")))
+	{
+		if (!bAllowPluginContent)
+		{
+			OutError = TEXT("Read-only plugin asset. Pass allow_plugin_content: true to override, or copy to /Game/.");
+			return false;
+		}
+	}
+	else if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		OutError = TEXT("Target theme asset must belong to a mutable non-transient /Game/ package.");
+		return false;
+	}
+
 	const FString TxLabel = PendingBatchTransactionName.IsEmpty()
 		? TEXT("UI Forge MCP: Commit Batch")
 		: PendingBatchTransactionName;
-	UIForgeMCPPrivate::FThemeBackup Backup;
-	Backup.Capture(Theme);
-	FScopedTransaction Transaction(FText::FromString(TxLabel));
-	Theme->Modify();
-
 	const TArray<FUIForgePendingBatchOp> OpsToApply = PendingBatchOps;
-	for (const FUIForgePendingBatchOp& Op : OpsToApply)
+	FString CommitFailErr;
+	bool bCommitOk = true;
 	{
-		FString OpErr;
-		if (!ApplyValidatedOpToTheme(Theme, Op, OpErr))
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(FText::FromString(TxLabel));
+		Theme->Modify();
+
+		for (const FUIForgePendingBatchOp& Op : OpsToApply)
 		{
-			Backup.Restore(Theme);
-			Transaction.Cancel();
-			OutAppliedCount = 0;
-			OutError = OpErr;
-			AppendLog(TEXT("/uiforge/v1/commit_batch"), TEXT("ERROR"), OpErr, true, false);
-			OnBridgeStateChanged.Broadcast();
-			return false;
+			FString OpErr;
+			if (!ApplyValidatedOpToTheme(Theme, Op, OpErr))
+			{
+				Backup.Restore(Theme);
+				Transaction.Cancel();
+				OutAppliedCount = 0;
+				CommitFailErr = OpErr;
+				bCommitOk = false;
+				break;
+			}
+			OutAppliedCount++;
 		}
-		OutAppliedCount++;
+
+		if (bCommitOk)
+		{
+			Theme->MarkPackageDirty();
+		}
+	}
+
+	if (!bCommitOk)
+	{
+		OutError = CommitFailErr;
+		AppendLog(TEXT("/uiforge/v1/commit_batch"), TEXT("ERROR"), CommitFailErr, true, false);
+		OnBridgeStateChanged.Broadcast();
+		return false;
 	}
 
 	// Clear pending state BEFORE broadcasting OnThemeChanged to prevent re-entrant double commits.
@@ -926,7 +1511,6 @@ bool UUIForgeMCPEditorSubsystem::CommitPendingBatch(FString& OutError, int32& Ou
 	PendingBatchTransactionName.Reset();
 	PendingBatchOps.Reset();
 
-	Theme->MarkPackageDirty();
 	Theme->OnThemeChanged.Broadcast(Theme);
 
 	AppendLog(TEXT("/uiforge/v1/commit_batch"), TEXT("COMMITTED"),
@@ -954,14 +1538,24 @@ void UUIForgeMCPEditorSubsystem::ClearPendingMotionRequests()
 	if (PendingMotionRequests.Num() > 0)
 	{
 		PendingMotionRequests.Reset();
-		OnCustomMotionPresetsChanged.Broadcast();
+		OnBridgeStateChanged.Broadcast();
 	}
 }
 
-void UUIForgeMCPEditorSubsystem::EnqueueMotionRequest(const FString& Prompt, int32 Count, FString& OutRequestId, FString& OutFullPrompt)
+void UUIForgeMCPEditorSubsystem::EnqueueMotionRequest(const FString& Prompt, int32 Count, FString& OutRequestId, FString& OutFullPrompt, const FString& TargetElementName, const FString& TargetThemePath)
 {
 	const int32 SafeCount = FMath::Clamp(Count, 1, 12);
 	const FString SafePrompt = Prompt.TrimStartAndEnd().Left(512);
+	FString SafeElem = TargetElementName.TrimStartAndEnd();
+	if (!SafeElem.IsEmpty() && !UIForgeMCPPrivate::IsValidIdentifierName(SafeElem))
+	{
+		SafeElem.Reset();
+	}
+	FString SafeTheme = TargetThemePath.TrimStartAndEnd();
+	if (!SafeTheme.IsEmpty() && !IsSafeContentAssetPath(SafeTheme))
+	{
+		SafeTheme.Reset();
+	}
 	OutRequestId = FString::Printf(TEXT("motion_req_%u"), NextMotionRequestSeq++);
 	OutFullPrompt = FUIForgePresetCatalog::BuildMotionAgentPrompt(SafePrompt, SafeCount);
 
@@ -970,15 +1564,26 @@ void UUIForgeMCPEditorSubsystem::EnqueueMotionRequest(const FString& Prompt, int
 	Req.Prompt = SafePrompt;
 	Req.Count = SafeCount;
 	Req.Timestamp = FDateTime::Now().ToString(TEXT("%Y-%m-%d %H:%M:%S"));
+	Req.ElementName = SafeElem;
+	Req.ThemePath = SafeTheme;
 	PendingMotionRequests.Add(MoveTemp(Req));
 	if (PendingMotionRequests.Num() > 32)
 	{
 		PendingMotionRequests.RemoveAt(0);
 	}
 
-	AppendLog(TEXT("/uiforge/v1/presets/motion/request"), TEXT("QUEUED"),
-		FString::Printf(TEXT("%s (%d preset%s)"), *OutRequestId, SafeCount, SafeCount == 1 ? TEXT("") : TEXT("s")));
+	const FString LogDetail = SafeElem.IsEmpty()
+		? FString::Printf(TEXT("%s (%d preset%s)"), *OutRequestId, SafeCount, SafeCount == 1 ? TEXT("") : TEXT("s"))
+		: FString::Printf(TEXT("%s (%d preset%s, element=%s)"), *OutRequestId, SafeCount, SafeCount == 1 ? TEXT("") : TEXT("s"), *SafeElem);
+	AppendLog(TEXT("/uiforge/v1/presets/motion/request"), TEXT("QUEUED"), LogDetail);
 	OnBridgeStateChanged.Broadcast();
+}
+
+FString UUIForgeMCPEditorSubsystem::QueueMotionPresetRequest(const FString& Prompt, int32 Count, FString& OutFullPrompt, const FString& TargetElementName, const FString& TargetThemePath)
+{
+	FString ReqId;
+	EnqueueMotionRequest(Prompt, Count, ReqId, OutFullPrompt, TargetElementName, TargetThemePath);
+	return ReqId;
 }
 
 void UUIForgeMCPEditorSubsystem::ClearPendingOverlayRequests()
@@ -986,14 +1591,24 @@ void UUIForgeMCPEditorSubsystem::ClearPendingOverlayRequests()
 	if (PendingOverlayRequests.Num() > 0)
 	{
 		PendingOverlayRequests.Reset();
-		OnCustomOverlayPresetsChanged.Broadcast();
+		OnBridgeStateChanged.Broadcast();
 	}
 }
 
-void UUIForgeMCPEditorSubsystem::EnqueueOverlayRequest(const FString& Prompt, int32 Count, FString& OutRequestId, FString& OutFullPrompt)
+void UUIForgeMCPEditorSubsystem::EnqueueOverlayRequest(const FString& Prompt, int32 Count, FString& OutRequestId, FString& OutFullPrompt, const FString& TargetElementName, const FString& TargetThemePath)
 {
 	const int32 SafeCount = FMath::Clamp(Count, 1, 12);
 	const FString SafePrompt = Prompt.TrimStartAndEnd().Left(512);
+	FString SafeElem = TargetElementName.TrimStartAndEnd();
+	if (!SafeElem.IsEmpty() && !UIForgeMCPPrivate::IsValidIdentifierName(SafeElem))
+	{
+		SafeElem.Reset();
+	}
+	FString SafeTheme = TargetThemePath.TrimStartAndEnd();
+	if (!SafeTheme.IsEmpty() && !IsSafeContentAssetPath(SafeTheme))
+	{
+		SafeTheme.Reset();
+	}
 	OutRequestId = FString::Printf(TEXT("overlay_req_%u"), NextOverlayRequestSeq++);
 	OutFullPrompt = FUIForgePresetCatalog::BuildOverlayAgentPrompt(SafePrompt, SafeCount);
 
@@ -1002,15 +1617,26 @@ void UUIForgeMCPEditorSubsystem::EnqueueOverlayRequest(const FString& Prompt, in
 	Req.Prompt = SafePrompt;
 	Req.Count = SafeCount;
 	Req.Timestamp = FDateTime::Now().ToString(TEXT("%Y-%m-%d %H:%M:%S"));
+	Req.ElementName = SafeElem;
+	Req.ThemePath = SafeTheme;
 	PendingOverlayRequests.Add(MoveTemp(Req));
 	if (PendingOverlayRequests.Num() > 32)
 	{
 		PendingOverlayRequests.RemoveAt(0);
 	}
 
-	AppendLog(TEXT("/uiforge/v1/presets/overlay/request"), TEXT("QUEUED"),
-		FString::Printf(TEXT("%s (%d preset%s)"), *OutRequestId, SafeCount, SafeCount == 1 ? TEXT("") : TEXT("s")));
+	const FString LogDetail = SafeElem.IsEmpty()
+		? FString::Printf(TEXT("%s (%d preset%s)"), *OutRequestId, SafeCount, SafeCount == 1 ? TEXT("") : TEXT("s"))
+		: FString::Printf(TEXT("%s (%d preset%s, element=%s)"), *OutRequestId, SafeCount, SafeCount == 1 ? TEXT("") : TEXT("s"), *SafeElem);
+	AppendLog(TEXT("/uiforge/v1/presets/overlay/request"), TEXT("QUEUED"), LogDetail);
 	OnBridgeStateChanged.Broadcast();
+}
+
+FString UUIForgeMCPEditorSubsystem::QueueOverlayPresetRequest(const FString& Prompt, int32 Count, FString& OutFullPrompt, const FString& TargetElementName, const FString& TargetThemePath)
+{
+	FString ReqId;
+	EnqueueOverlayRequest(Prompt, Count, ReqId, OutFullPrompt, TargetElementName, TargetThemePath);
+	return ReqId;
 }
 
 bool UUIForgeMCPEditorSubsystem::IsLoopbackRequest(const FHttpServerRequest& Request)
@@ -1111,6 +1737,29 @@ bool UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath(const FString& Path)
 	}
 
 	return FPackageName::IsValidLongPackageName(Path);
+}
+
+bool UUIForgeMCPEditorSubsystem::IsAllowedMutableThemePath(const TSharedPtr<FJsonObject>& Body, const FString& ThemePath, FString& OutError)
+{
+	if (!IsSafeContentAssetPath(ThemePath))
+	{
+		OutError = TEXT("Invalid or missing 'theme_path'. Must be a valid /Game/ or /UIForgeStudio/ asset path.");
+		return false;
+	}
+	if (ThemePath.StartsWith(TEXT("/UIForgeStudio/")))
+	{
+		bool bAllowPlugin = false;
+		if (Body.IsValid())
+		{
+			Body->TryGetBoolField(TEXT("allow_plugin_content"), bAllowPlugin);
+		}
+		if (!bAllowPlugin)
+		{
+			OutError = TEXT("Read-only plugin asset. Pass allow_plugin_content: true to override, or copy to /Game/.");
+			return false;
+		}
+	}
+	return true;
 }
 
 FString UUIForgeMCPEditorSubsystem::NormalizeObjectPath(const FString& AssetOrObjectPath)
@@ -1233,7 +1882,7 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 	FString GroupStr = TEXT("Default");
 	if (RawOp->TryGetStringField(TEXT("group_name"), GroupStr) && !GroupStr.IsEmpty())
 	{
-		if (!UIForgeMCPPrivate::IsValidIdentifierName(GroupStr))
+		if (!UIForgeMCPPrivate::IsValidGroupName(GroupStr))
 		{
 			OutError = FString::Printf(TEXT("Invalid 'group_name': %s"), *GroupStr);
 			return false;
@@ -1258,9 +1907,14 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 		{
 			return false;
 		}
-		FString GenreStr;
-		if (SObj->TryGetStringField(TEXT("GenrePack"), GenreStr) && !GenreStr.IsEmpty())
+		if (SObj->HasField(TEXT("GenrePack")))
 		{
+			FString GenreStr;
+			if (!SObj->TryGetStringField(TEXT("GenrePack"), GenreStr) || GenreStr.IsEmpty())
+			{
+				OutError = TEXT("Field 'GenrePack' must be a non-empty string.");
+				return false;
+			}
 			EUIForgeGenrePack Parsed;
 			if (!UIForgeMCPPrivate::StringToGenrePack(GenreStr, Parsed))
 			{
@@ -1271,9 +1925,8 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 		if (SObj->HasField(TEXT("Default9SliceMargin")))
 		{
 			FMargin TmpMargin;
-			if (!UIForgeMCPPrivate::JsonToMargin(SObj->TryGetField(TEXT("Default9SliceMargin")), TmpMargin))
+			if (!UIForgeMCPPrivate::JsonToMarginStrict(SObj->TryGetField(TEXT("Default9SliceMargin")), TmpMargin, 0.0f, 0.49f, TEXT("Default9SliceMargin"), OutError))
 			{
-				OutError = TEXT("Invalid 'Default9SliceMargin'; expected number, [h,v], [l,t,r,b], or {left,top,right,bottom}.");
 				return false;
 			}
 		}
@@ -1375,16 +2028,28 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 				return false;
 			}
 		}
-		for (const TCHAR* VecKey : { TEXT("PositionOffset"), TEXT("SizeOverride"), TEXT("Scale2D") })
+		if (StyleObj->HasField(TEXT("PositionOffset")))
 		{
-			if (StyleObj->HasField(VecKey))
+			FVector2D TmpVec = FVector2D::ZeroVector;
+			if (!UIForgeMCPPrivate::JsonToVector2DStrict(StyleObj->TryGetField(TEXT("PositionOffset")), TmpVec, -4000.0f, 4000.0f, TEXT("PositionOffset"), OutError))
 			{
-				FVector2D TmpVec = FVector2D::ZeroVector;
-				if (!UIForgeMCPPrivate::JsonToVector2D(StyleObj->TryGetField(VecKey), TmpVec, -4096.0f, 4096.0f))
-				{
-					OutError = FString::Printf(TEXT("Invalid '%s'; expected {x,y} or [x,y]."), VecKey);
-					return false;
-				}
+				return false;
+			}
+		}
+		if (StyleObj->HasField(TEXT("SizeOverride")))
+		{
+			FVector2D TmpVec = FVector2D::ZeroVector;
+			if (!UIForgeMCPPrivate::JsonToVector2DStrict(StyleObj->TryGetField(TEXT("SizeOverride")), TmpVec, 0.0f, 4096.0f, TEXT("SizeOverride"), OutError))
+			{
+				return false;
+			}
+		}
+		if (StyleObj->HasField(TEXT("Scale2D")))
+		{
+			FVector2D TmpVec = FVector2D(1.0f, 1.0f);
+			if (!UIForgeMCPPrivate::JsonToVector2DStrict(StyleObj->TryGetField(TEXT("Scale2D")), TmpVec, 0.1f, 4.0f, TEXT("Scale2D"), OutError))
+			{
+				return false;
 			}
 		}
 		for (const TCHAR* ColorKey : { TEXT("TintColor"), TEXT("TextColor"), TEXT("OutlineColor") })
@@ -1402,9 +2067,8 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 		if (StyleObj->HasField(TEXT("SliceMargin")))
 		{
 			FMargin TmpMargin;
-			if (!UIForgeMCPPrivate::JsonToMargin(StyleObj->TryGetField(TEXT("SliceMargin")), TmpMargin))
+			if (!UIForgeMCPPrivate::JsonToMarginStrict(StyleObj->TryGetField(TEXT("SliceMargin")), TmpMargin, 0.0f, 0.49f, TEXT("SliceMargin"), OutError))
 			{
-				OutError = TEXT("Invalid 'SliceMargin'; expected number, [h,v], [l,t,r,b], or {left,top,right,bottom}.");
 				return false;
 			}
 		}
@@ -1492,6 +2156,37 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 				return false;
 			}
 		}
+		if (LObj->HasField(TEXT("OverlayColor")))
+		{
+			FLinearColor TmpColor = FLinearColor::White;
+			if (!UIForgeMCPPrivate::JsonToColor(LObj->TryGetField(TEXT("OverlayColor")), TmpColor))
+			{
+				OutError = TEXT("Invalid FX layer 'OverlayColor'; expected {r,g,b,a} or [r,g,b(,a)].");
+				return false;
+			}
+		}
+		const TSharedPtr<FJsonValue> OverlayPadField = LObj->HasField(TEXT("OverlayPadding"))
+			? LObj->TryGetField(TEXT("OverlayPadding"))
+			: LObj->TryGetField(TEXT("overlay_padding"));
+		if (OverlayPadField.IsValid())
+		{
+			FVector2D TmpPad(24.0f, 24.0f);
+			if (!UIForgeMCPPrivate::JsonToVector2DStrict(OverlayPadField, TmpPad, -256.0f, 512.0f, TEXT("OverlayPadding"), OutError))
+			{
+				return false;
+			}
+		}
+		{
+			bool bPresent = false;
+			float TmpNum = 0.0f;
+			if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(LObj, TEXT("OverlayScale"), 0.05f, 16.0f, bPresent, TmpNum, OutError)
+				|| !UIForgeMCPPrivate::TryGetFiniteNumberStrict(LObj, TEXT("OverlayFeather"), 0.0f, 1.0f, bPresent, TmpNum, OutError)
+				|| !UIForgeMCPPrivate::TryGetFiniteNumberStrict(LObj, TEXT("OverlayCornerRadius"), 0.0f, 0.5f, bPresent, TmpNum, OutError)
+				|| !UIForgeMCPPrivate::TryGetFiniteNumberStrict(LObj, TEXT("corner_radius"), 0.0f, 0.5f, bPresent, TmpNum, OutError))
+			{
+				return false;
+			}
+		}
 		if (LObj->HasField(TEXT("CustomMotionRecipe")))
 		{
 			const TSharedPtr<FJsonObject>* RecipeObjPtr = nullptr;
@@ -1564,12 +2259,28 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 			return false;
 		}
 		bool bFound = false;
+		const FName PresetFName(*PresetId);
 		for (const FUIForgeQuickPreset& P : FUIForgePresetCatalog::GetQuickPresets())
 		{
-			if (P.PresetId == FName(*PresetId))
+			if (P.PresetId == PresetFName)
 			{
 				bFound = true;
 				break;
+			}
+		}
+		if (!bFound)
+		{
+			TArray<FUIForgeCustomMotionRecipe> CustomRecipes;
+			if (FUIForgePresetCatalog::LoadCustomMotionPresets(CustomRecipes))
+			{
+				for (const FUIForgeCustomMotionRecipe& R : CustomRecipes)
+				{
+					if (R.PresetId == PresetFName)
+					{
+						bFound = true;
+						break;
+					}
+				}
 			}
 		}
 		if (!bFound)
@@ -1580,6 +2291,91 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 		OutOp.BeforeText = Existing ? FString::Printf(TEXT("FXLayers=%d"), Existing->FXLayers.Num()) : TEXT("<new element>");
 		OutOp.AfterText = FString::Printf(TEXT("Apply quick preset '%s'"), *PresetId);
 		OutOp.Summary = FString::Printf(TEXT("apply_quick_preset %s -> '%s'"), *ElemStr, *PresetId);
+		return true;
+	}
+
+	if (OpType == TEXT("apply_overlay_preset"))
+	{
+		FString PresetId;
+		if (!RawOp->TryGetStringField(TEXT("preset_id"), PresetId) || !UIForgeMCPPrivate::IsValidIdentifierName(PresetId))
+		{
+			OutError = TEXT("apply_overlay_preset requires valid 'preset_id'.");
+			return false;
+		}
+		const FName PresetFName(*PresetId);
+		bool bFound = false;
+		for (const FUIForgeOverlayPresetInfo& P : FUIForgePresetCatalog::GetOverlayFXPresets())
+		{
+			if (P.PresetId == PresetFName)
+			{
+				bFound = true;
+				break;
+			}
+		}
+		if (!bFound)
+		{
+			TArray<FUIForgeCustomOverlayPreset> CustomPresets;
+			if (FUIForgePresetCatalog::LoadCustomOverlayPresets(CustomPresets))
+			{
+				for (const FUIForgeCustomOverlayPreset& P : CustomPresets)
+				{
+					if (P.PresetId == PresetFName)
+					{
+						bFound = true;
+						break;
+					}
+				}
+			}
+		}
+		if (!bFound)
+		{
+			OutError = FString::Printf(TEXT("Unknown overlay preset_id '%s'."), *PresetId);
+			return false;
+		}
+		OutOp.BeforeText = Existing ? FString::Printf(TEXT("FXLayers=%d"), Existing->FXLayers.Num()) : TEXT("<new element>");
+		OutOp.AfterText = FString::Printf(TEXT("Apply overlay preset '%s'"), *PresetId);
+		OutOp.Summary = FString::Printf(TEXT("apply_overlay_preset %s -> '%s'"), *ElemStr, *PresetId);
+		return true;
+	}
+
+	if (OpType == TEXT("apply_custom_motion_preset"))
+	{
+		FString PresetId;
+		if (!RawOp->TryGetStringField(TEXT("preset_id"), PresetId) || !UIForgeMCPPrivate::IsValidIdentifierName(PresetId))
+		{
+			OutError = TEXT("apply_custom_motion_preset requires valid 'preset_id'.");
+			return false;
+		}
+		const FName PresetFName(*PresetId);
+		bool bFound = false;
+		TArray<FUIForgeCustomMotionRecipe> CustomRecipes;
+		if (FUIForgePresetCatalog::LoadCustomMotionPresets(CustomRecipes))
+		{
+			for (const FUIForgeCustomMotionRecipe& R : CustomRecipes)
+			{
+				if (R.PresetId == PresetFName)
+				{
+					bFound = true;
+					break;
+				}
+			}
+		}
+		if (!bFound)
+		{
+			OutError = FString::Printf(TEXT("Unknown custom motion preset_id '%s'."), *PresetId);
+			return false;
+		}
+		OutOp.BeforeText = Existing ? FString::Printf(TEXT("FXLayers=%d"), Existing->FXLayers.Num()) : TEXT("<new element>");
+		OutOp.AfterText = FString::Printf(TEXT("Apply custom motion preset '%s'"), *PresetId);
+		OutOp.Summary = FString::Printf(TEXT("apply_custom_motion_preset %s -> '%s'"), *ElemStr, *PresetId);
+		return true;
+	}
+
+	if (OpType == TEXT("remove_element_style"))
+	{
+		OutOp.BeforeText = Existing ? TEXT("present") : TEXT("<not present>");
+		OutOp.AfterText = TEXT("<removed>");
+		OutOp.Summary = FString::Printf(TEXT("remove_element_style %s"), *ElemStr);
 		return true;
 	}
 
@@ -1633,14 +2429,29 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 		if (SettingsObj->TryGetNumberField(TEXT("DefaultHoverScale"), NumVal)) { Theme->DefaultHoverScale = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Theme->DefaultHoverScale, 0.85f, 1.35f); }
 		if (SettingsObj->TryGetNumberField(TEXT("DefaultPressScale"), NumVal)) { Theme->DefaultPressScale = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Theme->DefaultPressScale, 0.65f, 1.05f); }
 		if (SettingsObj->TryGetNumberField(TEXT("JuiceInterpSpeed"), NumVal)) { Theme->JuiceInterpSpeed = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Theme->JuiceInterpSpeed, 1.0f, 60.0f); }
-		if (SettingsObj->HasField(TEXT("Default9SliceMargin")) && !UIForgeMCPPrivate::JsonToMargin(SettingsObj->TryGetField(TEXT("Default9SliceMargin")), Theme->Default9SliceMargin))
+		if (SettingsObj->HasField(TEXT("Default9SliceMargin")) && !UIForgeMCPPrivate::JsonToMarginStrict(SettingsObj->TryGetField(TEXT("Default9SliceMargin")), Theme->Default9SliceMargin, 0.0f, 0.49f, TEXT("Default9SliceMargin"), OutError))
 		{
-			OutError = TEXT("Invalid 'Default9SliceMargin'.");
 			return false;
 		}
 		if (bSetBtn) { Theme->DefaultButtonMaterial = BtnMat; }
 		if (bSetCard) { Theme->DefaultCardMaterial = CardMat; }
 		if (bSetBar) { Theme->DefaultProgressBarMaterial = BarMat; }
+		return true;
+	}
+
+	if (Op.OpType == TEXT("remove_element_style"))
+	{
+		const FName TargetElem(*Op.ElementName);
+		for (FUIForgeElementGroup& Group : Theme->ScreenGroups)
+		{
+			Group.Elements.Remove(TargetElem);
+		}
+		bool bPruneEmpty = false;
+		Op.Payload->TryGetBoolField(TEXT("prune_empty_groups"), bPruneEmpty);
+		if (bPruneEmpty)
+		{
+			Theme->ScreenGroups.RemoveAll([](const FUIForgeElementGroup& G) { return G.Elements.Num() == 0; });
+		}
 		return true;
 	}
 
@@ -1693,9 +2504,9 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 			EUIForgeAnchorPreset Preset;
 			if (UIForgeMCPPrivate::StringToAnchorPreset(StrVal, Preset)) { Style.AnchorPreset = Preset; }
 		}
-		if (StyleObj->HasField(TEXT("PositionOffset")) && !UIForgeMCPPrivate::JsonToVector2D(StyleObj->TryGetField(TEXT("PositionOffset")), Style.PositionOffset, -4000.0f, 4000.0f)) { OutError = TEXT("Invalid 'PositionOffset'."); return false; }
-		if (StyleObj->HasField(TEXT("SizeOverride")) && !UIForgeMCPPrivate::JsonToVector2D(StyleObj->TryGetField(TEXT("SizeOverride")), Style.SizeOverride, 0.0f, 4096.0f)) { OutError = TEXT("Invalid 'SizeOverride'."); return false; }
-		if (StyleObj->HasField(TEXT("Scale2D")) && !UIForgeMCPPrivate::JsonToVector2D(StyleObj->TryGetField(TEXT("Scale2D")), Style.Scale2D, 0.1f, 4.0f)) { OutError = TEXT("Invalid 'Scale2D'."); return false; }
+		if (StyleObj->HasField(TEXT("PositionOffset")) && !UIForgeMCPPrivate::JsonToVector2DStrict(StyleObj->TryGetField(TEXT("PositionOffset")), Style.PositionOffset, -4000.0f, 4000.0f, TEXT("PositionOffset"), OutError)) { return false; }
+		if (StyleObj->HasField(TEXT("SizeOverride")) && !UIForgeMCPPrivate::JsonToVector2DStrict(StyleObj->TryGetField(TEXT("SizeOverride")), Style.SizeOverride, 0.0f, 4096.0f, TEXT("SizeOverride"), OutError)) { return false; }
+		if (StyleObj->HasField(TEXT("Scale2D")) && !UIForgeMCPPrivate::JsonToVector2DStrict(StyleObj->TryGetField(TEXT("Scale2D")), Style.Scale2D, 0.1f, 4.0f, TEXT("Scale2D"), OutError)) { return false; }
 		if (StyleObj->TryGetNumberField(TEXT("RotationAngle"), NumVal)) { Style.RotationAngle = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.RotationAngle, -360.0f, 360.0f); }
 		if (StyleObj->TryGetBoolField(TEXT("bOverrideZOrder"), bVal)) { Style.bOverrideZOrder = bVal; }
 		if (StyleObj->TryGetNumberField(TEXT("ZOrder"), NumVal)) { Style.ZOrder = FMath::RoundToInt(UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, static_cast<float>(Style.ZOrder), -100.0f, 1000.0f)); }
@@ -1714,7 +2525,7 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 		if (bSetADS) { Style.ActiveDisabledSprite = NewActiveDisabledSprite; }
 		if (StyleObj->TryGetBoolField(TEXT("bUse9Slice"), bVal)) { Style.bUse9Slice = bVal; }
 		if (StyleObj->TryGetBoolField(TEXT("bUseGlobalSliceMargin"), bVal)) { Style.bUseGlobalSliceMargin = bVal; }
-		if (StyleObj->HasField(TEXT("SliceMargin")) && !UIForgeMCPPrivate::JsonToMargin(StyleObj->TryGetField(TEXT("SliceMargin")), Style.SliceMargin)) { OutError = TEXT("Invalid 'SliceMargin'."); return false; }
+		if (StyleObj->HasField(TEXT("SliceMargin")) && !UIForgeMCPPrivate::JsonToMarginStrict(StyleObj->TryGetField(TEXT("SliceMargin")), Style.SliceMargin, 0.0f, 0.49f, TEXT("SliceMargin"), OutError)) { return false; }
 		if (bSetIM) { Style.IdleMaterial = NewIdleMat; }
 		if (bSetHM) { Style.HoveredMaterial = NewHoveredMat; }
 		if (bSetPM) { Style.PressedMaterial = NewPressedMat; }
@@ -1746,6 +2557,27 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 			if (!UIForgeMCPPrivate::StringToTextJustify(StrVal, Justify)) { OutError = TEXT("Invalid 'TextJustification'."); return false; }
 			Style.TextJustification = Justify;
 		}
+		auto ReadStrictBoolField = [&OutError](const TSharedPtr<FJsonObject>& Obj, const TCHAR* Key, const FString& DisplayKey, bool& OutVal, bool& bOutPresent) -> bool
+		{
+			bOutPresent = false;
+			if (!Obj->HasField(Key)) { return true; }
+			const TSharedPtr<FJsonValue> Field = Obj->TryGetField(Key);
+			if (!Field.IsValid() || Field->Type != EJson::Boolean)
+			{
+				OutError = FString::Printf(TEXT("Field '%s' must be a boolean."), *DisplayKey);
+				return false;
+			}
+			OutVal = Field->AsBool();
+			bOutPresent = true;
+			return true;
+		};
+		bool bPresent = false;
+		if (!ReadStrictBoolField(StyleObj, TEXT("bOverrideAutoWrapText"), TEXT("bOverrideAutoWrapText"), bVal, bPresent)) { return false; }
+		if (bPresent) { Style.bOverrideAutoWrapText = bVal; }
+		if (!ReadStrictBoolField(StyleObj, TEXT("bAutoWrapText"), TEXT("bAutoWrapText"), bVal, bPresent)) { return false; }
+		if (bPresent) { Style.bAutoWrapText = bVal; }
+		if (!ReadStrictBoolField(StyleObj, TEXT("bAutoShrinkText"), TEXT("bAutoShrinkText"), bVal, bPresent)) { return false; }
+		if (bPresent) { Style.bAutoShrinkText = bVal; }
 
 		// Nested blocks: nine_slice_px, material_fx, audio, accessibility
 		const TSharedPtr<FJsonObject>* NineSlicePxPtr = nullptr;
@@ -1802,8 +2634,12 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 			if (AccObj->HasField(TEXT("FocusRingColor")) && !UIForgeMCPPrivate::JsonToColor(AccObj->TryGetField(TEXT("FocusRingColor")), Style.FocusRingColor)) { OutError = TEXT("Invalid 'accessibility.FocusRingColor'."); return false; }
 			if (AccObj->TryGetBoolField(TEXT("bEnableDoubleTapGuard"), bVal)) { Style.bEnableDoubleTapGuard = bVal; }
 			if (AccObj->TryGetNumberField(TEXT("DoubleTapCooldownSec"), NumVal)) { Style.DoubleTapCooldownSec = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.DoubleTapCooldownSec, 0.05f, 2.0f); }
-			if (AccObj->TryGetBoolField(TEXT("bAutoWrapText"), bVal)) { Style.bAutoWrapText = bVal; }
-			if (AccObj->TryGetBoolField(TEXT("bAutoShrinkText"), bVal)) { Style.bAutoShrinkText = bVal; }
+			if (!ReadStrictBoolField(AccObj, TEXT("bOverrideAutoWrapText"), TEXT("accessibility.bOverrideAutoWrapText"), bVal, bPresent)) { return false; }
+			if (bPresent) { Style.bOverrideAutoWrapText = bVal; }
+			if (!ReadStrictBoolField(AccObj, TEXT("bAutoWrapText"), TEXT("accessibility.bAutoWrapText"), bVal, bPresent)) { return false; }
+			if (bPresent) { Style.bAutoWrapText = bVal; }
+			if (!ReadStrictBoolField(AccObj, TEXT("bAutoShrinkText"), TEXT("accessibility.bAutoShrinkText"), bVal, bPresent)) { return false; }
+			if (bPresent) { Style.bAutoShrinkText = bVal; }
 		}
 		return true;
 	}
@@ -1852,6 +2688,27 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 		if (LObj->TryGetNumberField(TEXT("Intensity"), NumVal)) { TargetLayer->Intensity = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, TargetLayer->Intensity, 0.0f, 5.0f); }
 		if (LObj->HasField(TEXT("TintColor")) && !UIForgeMCPPrivate::JsonToColor(LObj->TryGetField(TEXT("TintColor")), TargetLayer->TintColor)) { OutError = TEXT("Invalid FX layer 'TintColor'."); return false; }
 		if (LObj->TryGetNumberField(TEXT("ZOffset"), NumVal)) { TargetLayer->ZOffset = FMath::RoundToInt(UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, static_cast<float>(TargetLayer->ZOffset), -10.0f, 50.0f)); }
+		if (LObj->TryGetBoolField(TEXT("bIsOverlayEffect"), bVal)) { TargetLayer->bIsOverlayEffect = bVal; }
+		const TSharedPtr<FJsonValue> OverlayPadField = LObj->HasField(TEXT("OverlayPadding"))
+			? LObj->TryGetField(TEXT("OverlayPadding"))
+			: LObj->TryGetField(TEXT("overlay_padding"));
+		if (OverlayPadField.IsValid() && !UIForgeMCPPrivate::JsonToVector2DStrict(OverlayPadField, TargetLayer->OverlayPadding, -256.0f, 512.0f, TEXT("OverlayPadding"), OutError))
+		{
+			return false;
+		}
+		{
+			bool bPresent = false;
+			float TmpNum = 0.0f;
+			if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(LObj, TEXT("OverlayScale"), 0.05f, 16.0f, bPresent, TmpNum, OutError)) { return false; }
+			if (bPresent) { TargetLayer->OverlayScale = TmpNum; }
+			if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(LObj, TEXT("OverlayFeather"), 0.0f, 1.0f, bPresent, TmpNum, OutError)) { return false; }
+			if (bPresent) { TargetLayer->OverlayFeather = TmpNum; }
+			if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(LObj, TEXT("OverlayCornerRadius"), 0.0f, 0.5f, bPresent, TmpNum, OutError)) { return false; }
+			if (bPresent) { TargetLayer->OverlayCornerRadius = TmpNum; }
+			if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(LObj, TEXT("corner_radius"), 0.0f, 0.5f, bPresent, TmpNum, OutError)) { return false; }
+			if (bPresent) { TargetLayer->OverlayCornerRadius = TmpNum; }
+		}
+		if (LObj->HasField(TEXT("OverlayColor")) && !UIForgeMCPPrivate::JsonToColor(LObj->TryGetField(TEXT("OverlayColor")), TargetLayer->OverlayColor)) { OutError = TEXT("Invalid FX layer 'OverlayColor'."); return false; }
 		if (LObj->HasField(TEXT("CustomMotionRecipe")))
 		{
 			const TSharedPtr<FJsonObject>* RecipeObjPtr = nullptr;
@@ -1904,13 +2761,69 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 	{
 		FString PresetId;
 		Op.Payload->TryGetStringField(TEXT("preset_id"), PresetId);
+		bool bClearMaterials = false;
+		Op.Payload->TryGetBoolField(TEXT("clear_materials"), bClearMaterials);
 		FString Summary;
-		if (!FUIForgePresetCatalog::ApplyQuickPresetToStyle(Style, FName(*PresetId), Summary))
+		if (!FUIForgePresetCatalog::ApplyQuickPresetToStyle(Style, FName(*PresetId), Summary, bClearMaterials))
 		{
 			OutError = Summary;
 			return false;
 		}
 		return true;
+	}
+
+	if (Op.OpType == TEXT("apply_overlay_preset"))
+	{
+		FString PresetId;
+		Op.Payload->TryGetStringField(TEXT("preset_id"), PresetId);
+		const FName PresetFName(*PresetId);
+		if (FUIForgePresetCatalog::ApplyOverlayFXPresetToStyle(Style, PresetFName))
+		{
+			return true;
+		}
+		TArray<FUIForgeCustomOverlayPreset> CustomPresets;
+		if (FUIForgePresetCatalog::LoadCustomOverlayPresets(CustomPresets))
+		{
+			for (const FUIForgeCustomOverlayPreset& P : CustomPresets)
+			{
+				if (P.PresetId == PresetFName)
+				{
+					if (!FUIForgePresetCatalog::ApplyCustomOverlayPresetToStyle(Style, P))
+					{
+						OutError = FString::Printf(TEXT("Failed to apply custom overlay preset '%s' (missing/invalid MD_UI material or max 16 FX layers reached)."), *PresetId);
+						return false;
+					}
+					return true;
+				}
+			}
+		}
+		OutError = FString::Printf(TEXT("Overlay preset '%s' not found or failed to load its MD_UI material."), *PresetId);
+		return false;
+	}
+
+	if (Op.OpType == TEXT("apply_custom_motion_preset"))
+	{
+		FString PresetId;
+		Op.Payload->TryGetStringField(TEXT("preset_id"), PresetId);
+		const FName PresetFName(*PresetId);
+		TArray<FUIForgeCustomMotionRecipe> CustomRecipes;
+		if (FUIForgePresetCatalog::LoadCustomMotionPresets(CustomRecipes))
+		{
+			for (const FUIForgeCustomMotionRecipe& R : CustomRecipes)
+			{
+				if (R.PresetId == PresetFName)
+				{
+					if (!FUIForgePresetCatalog::ApplyCustomMotionPresetToStyle(Style, R))
+					{
+						OutError = FString::Printf(TEXT("Failed to apply custom motion preset '%s' (max 16 FX layers reached)."), *PresetId);
+						return false;
+					}
+					return true;
+				}
+			}
+		}
+		OutError = FString::Printf(TEXT("Custom motion preset '%s' not found."), *PresetId);
+		return false;
 	}
 
 	OutError = FString::Printf(TEXT("Unsupported op type '%s'."), *Op.OpType);
@@ -1924,12 +2837,15 @@ bool UUIForgeMCPEditorSubsystem::HandlePing(const FHttpServerRequest& Request, c
 		return true;
 	}
 
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
+
 	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
 	Resp->SetBoolField(TEXT("ok"), true);
 	Resp->SetStringField(TEXT("plugin"), TEXT("UIForgeStudio"));
-	Resp->SetStringField(TEXT("version"), TEXT("2.8.0"));
-	Resp->SetStringField(TEXT("engine"), TEXT("5.5"));
+	Resp->SetStringField(TEXT("version"), TEXT("2.9.0"));
+	Resp->SetStringField(TEXT("engine"), FString::Printf(TEXT("%d.%d"), ENGINE_MAJOR_VERSION, ENGINE_MINOR_VERSION));
 	Resp->SetNumberField(TEXT("port"), BoundPort);
+	Resp->SetBoolField(TEXT("agent_connected"), HasRecentAgentActivity(15.0));
 	Resp->SetBoolField(TEXT("has_pending_batch"), HasPendingBatch());
 	Resp->SetNumberField(TEXT("pending_op_count"), PendingBatchOps.Num());
 	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
@@ -1943,11 +2859,19 @@ bool UUIForgeMCPEditorSubsystem::HandleCatalog(const FHttpServerRequest& Request
 		return true;
 	}
 
-	// Populate plugin asset caches once (zero per-request full AssetRegistry rescan).
-	if (!bCatalogCacheValid)
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
+
+	// Populate plugin asset caches once (zero per-request full AssetRegistry rescan unless ?refresh=1).
+	bool bForceRefresh = false;
+	if (const FString* RefreshParam = Request.QueryParams.Find(TEXT("refresh")))
 	{
-		FUIForgePresetCatalog::DiscoverMaterialsByScope(EUIForgeAssetScope::Plugin, CachedCatalogMaterials, 120);
-		FUIForgePresetCatalog::DiscoverTexturesByScope(EUIForgeAssetScope::Plugin, CachedCatalogTextures, 120);
+		bForceRefresh = RefreshParam->Equals(TEXT("1"), ESearchCase::IgnoreCase)
+			|| RefreshParam->Equals(TEXT("true"), ESearchCase::IgnoreCase);
+	}
+	if (!bCatalogCacheValid || bForceRefresh)
+	{
+		FUIForgePresetCatalog::DiscoverMaterialsByScope(EUIForgeAssetScope::Plugin, CachedCatalogMaterials, 2000);
+		FUIForgePresetCatalog::DiscoverTexturesByScope(EUIForgeAssetScope::Plugin, CachedCatalogTextures, 2000);
 
 		IAssetRegistry& AssetRegistry = FAssetRegistryModule::GetRegistry();
 		FARFilter ThemeFilter;
@@ -1982,28 +2906,51 @@ bool UUIForgeMCPEditorSubsystem::HandleCatalog(const FHttpServerRequest& Request
 	};
 
 	TArray<TSharedPtr<FJsonValue>> RoutesArr = {
-		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/ping"),               TEXT("Health check, plugin version, bound port, and pending batch status.")),
-		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/catalog"),            TEXT("Compact discovery schema, cached plugin counts, presets, and sample MD_UI materials.")),
-		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/themes"),             TEXT("List all UUIForgeThemeDataAsset assets in /UIForgeStudio and /Game.")),
-		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/presets"),            TEXT("List MD_UI materials with scalar/vector params plus quick presets.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/inspect_theme"),      TEXT("Return full theme settings, groups, and per-element styles.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/scan_widget"),        TEXT("Discover leaf UMG widgets in a WBP_* and optionally seed them into a theme.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/set_element_style"),  TEXT("Update one element style (supports nine_slice_px, material_fx, audio, accessibility, dry_run).")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/set_global_settings"),TEXT("Update theme-wide animation, juice, sprite preference, and fallback materials.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/save_theme"),         TEXT("Save the modified theme UPackage to disk.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/add_fx_layer"),       TEXT("Add or update a stackable FX animation layer on an element (max 16).")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/remove_fx_layer"),    TEXT("Remove a named FX layer from an element.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/apply_quick_preset"), TEXT("Apply a named quick animation/material preset to an element.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/batch"),                  TEXT("Validate and apply or stage (dry_run=true) up to 256 ops in one FScopedTransaction.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/commit_batch"),           TEXT("Commit the currently staged dry-run batch atomically.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/rollback_batch"),         TEXT("Discard the currently staged dry-run batch without modifying assets.")),
-		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/presets/motion"),          TEXT("Return built-in + custom agent motion recipes and pending generation requests.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/motion"),          TEXT("Validate and upsert custom motion preset JSON into Saved/UIForgeStudio/CustomMotionPresets.json.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/motion/request"),  TEXT("Queue a motion preset request and return a self-contained agent prompt.")),
-		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/presets/overlay"),         TEXT("Return built-in 11 + custom agent overlay/aura presets and pending generation requests.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/overlay"),         TEXT("Validate and upsert custom overlay preset JSON into Saved/UIForgeStudio/CustomOverlayPresets.json.")),
-		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/overlay/request"), TEXT("Queue an overlay preset request and return a self-contained agent prompt.")),
-		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/projects"),                TEXT("List UI project folders under /Game/UI/ with screens, default themes, and variant names."))
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/ping"),                        TEXT("Health check, plugin version, bound port, and pending batch status.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/catalog"),                     TEXT("Compact discovery schema, cached plugin counts, presets, and sample MD_UI materials. Supports ?refresh=1.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/themes"),                      TEXT("List all UUIForgeThemeDataAsset assets in /UIForgeStudio and /Game.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/materials"),                   TEXT("List discovered MD_UI materials by scope (plugin|project|all) with limit/offset pagination.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/textures"),                    TEXT("List discovered Texture2D assets by scope (plugin|project|all) with limit/offset pagination.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/pending_batch"),               TEXT("Inspect currently staged dry-run batch id, theme path, and pending operations.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/presets"),                     TEXT("List MD_UI materials with scalar/vector params plus quick presets.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/inspect_theme"),               TEXT("Return full theme settings, groups, and per-element styles.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/scan_widget"),                 TEXT("Discover widgets (leaves, containers, inputs) with slot metadata via FUIForgeWidgetTreeHelper; optionally seed theme.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/set_element_style"),           TEXT("Update one element style (supports nine_slice_px, material_fx, audio, accessibility, dry_run).")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/remove_element_style"),        TEXT("Remove an element style entry from a theme (optional prune_empty_groups, dry_run).")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/set_global_settings"),         TEXT("Update theme-wide animation, juice, sprite preference, and fallback materials.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/save_theme"),                  TEXT("Save the modified theme UPackage to disk.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/add_fx_layer"),                TEXT("Add or update a stackable FX animation layer on an element (max 16).")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/remove_fx_layer"),             TEXT("Remove a named FX layer from an element.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/clear_fx_layers"),             TEXT("Remove all FX layers from an element.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/apply_quick_preset"),          TEXT("Apply a built-in quick preset or custom motion recipe to an element (optional clear_materials on None).")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/apply_overlay_preset"),        TEXT("Apply a built-in or custom overlay/aura preset to an element.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/apply_custom_motion_preset"),  TEXT("Apply a custom motion recipe preset to an element.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/batch"),                       TEXT("Validate and apply or stage (dry_run=true) up to 256 ops in one FScopedTransaction.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/commit_batch"),                TEXT("Commit the currently staged dry-run batch atomically.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/rollback_batch"),              TEXT("Discard the currently staged dry-run batch without modifying assets.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/presets/motion"),              TEXT("Return built-in + custom agent motion recipes and pending generation requests.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/motion"),              TEXT("Validate and upsert custom motion preset JSON into Saved/UIForgeStudio/CustomMotionPresets.json.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/motion/request"),      TEXT("Queue a motion preset request and return a self-contained agent prompt.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/motion/delete"),       TEXT("Delete a custom motion preset by preset_id.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/presets/overlay"),             TEXT("Return built-in 11 + custom agent overlay/aura presets and pending generation requests.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/overlay"),             TEXT("Validate and upsert custom overlay preset JSON into Saved/UIForgeStudio/CustomOverlayPresets.json.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/overlay/request"),     TEXT("Queue an overlay preset request and return a self-contained agent prompt.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/presets/overlay/delete"),      TEXT("Delete a custom overlay preset by preset_id.")),
+		MakeRoute(TEXT("GET"),  TEXT("/uiforge/v1/projects"),                    TEXT("List UI project folders under /Game/UI/ with screens, default themes, and variant names.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/projects/create"),             TEXT("Create a new UI project folder scaffold under /Game/UI/.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/projects/duplicate_variant"),  TEXT("Duplicate an existing UI project's themes into a named variant subfolder.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/audit/checklist"),             TEXT("Run the 7-point Pro UI Checklist audit on a WBP_* and optional theme.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/audit/contrast"),              TEXT("Run WCAG 2.1 text contrast audit across a theme and optional WBP_*.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/audit/auto_fix_contrast"),     TEXT("Auto-apply outline legibility fixes for low-contrast text elements in a theme.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/audit/binding"),               TEXT("Run controller and element binding audit on a WBP_* and optional theme.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/wrap_safe_zone"),              TEXT("Wrap a mutable /Game/ WBP_* root widget in a USafeZone.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/inspect_widget_tree"),         TEXT("Return full recursive WidgetTree hierarchy with slot metadata.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/add_widget"),                  TEXT("Construct a UMG widget inside a mutable /Game/ WBP_* via FUIForgeWidgetTreeHelper.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/remove_widget"),               TEXT("Remove a widget (and descendants) from a mutable /Game/ WBP_* via FUIForgeWidgetTreeHelper.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/duplicate_widget"),            TEXT("Duplicate a widget (and descendants) inside a mutable /Game/ WBP_*.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/rename_widget"),               TEXT("Rename a widget in a mutable /Game/ WBP_* and update optional theme key.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/reparent_widget"),             TEXT("Reparent a widget inside a mutable /Game/ WBP_* with optional slot spec.")),
+		MakeRoute(TEXT("POST"), TEXT("/uiforge/v1/save_widget"),                 TEXT("Save a mutable /Game/ WBP_* package to disk."))
 	};
 
 	TArray<TSharedPtr<FJsonValue>> QuickArr;
@@ -2049,7 +2996,7 @@ bool UUIForgeMCPEditorSubsystem::HandleCatalog(const FHttpServerRequest& Request
 	}));
 	SchemaObj->SetArrayField(TEXT("accessibility"), MakeStringArray({
 		TEXT("bEnableFocusRing"), TEXT("FocusRingColor"), TEXT("bEnableDoubleTapGuard"),
-		TEXT("DoubleTapCooldownSec"), TEXT("bAutoWrapText"), TEXT("bAutoShrinkText")
+		TEXT("DoubleTapCooldownSec"), TEXT("bOverrideAutoWrapText"), TEXT("bAutoWrapText"), TEXT("bAutoShrinkText")
 	}));
 	SchemaObj->SetArrayField(TEXT("sprites"), MakeStringArray({
 		TEXT("IdleSprite"), TEXT("HoveredSprite"), TEXT("PressedSprite"), TEXT("DisabledSprite"),
@@ -2059,7 +3006,7 @@ bool UUIForgeMCPEditorSubsystem::HandleCatalog(const FHttpServerRequest& Request
 		TEXT("bOverrideText"), TEXT("TextOverride"), TEXT("bOverrideTextColor"), TEXT("TextColor"),
 		TEXT("bOverrideFontSize"), TEXT("FontSize"), TEXT("bOverrideTextOutline"), TEXT("OutlineSize"),
 		TEXT("OutlineColor"), TEXT("bOverrideJustification"), TEXT("TextJustification"),
-		TEXT("bAutoWrapText"), TEXT("bAutoShrinkText")
+		TEXT("bOverrideAutoWrapText"), TEXT("bAutoWrapText"), TEXT("bAutoShrinkText")
 	}));
 	SchemaObj->SetArrayField(TEXT("color_state"), MakeStringArray({
 		TEXT("TintColor"), TEXT("HueShift"), TEXT("Saturation"), TEXT("Brightness"), TEXT("bLocked")
@@ -2075,8 +3022,8 @@ bool UUIForgeMCPEditorSubsystem::HandleCatalog(const FHttpServerRequest& Request
 	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
 	Resp->SetBoolField(TEXT("ok"), true);
 	Resp->SetStringField(TEXT("plugin"), TEXT("UIForgeStudio"));
-	Resp->SetStringField(TEXT("version"), TEXT("2.8.0"));
-	Resp->SetStringField(TEXT("engine"), TEXT("5.5"));
+	Resp->SetStringField(TEXT("version"), TEXT("2.9.0"));
+	Resp->SetStringField(TEXT("engine"), FString::Printf(TEXT("%d.%d"), ENGINE_MAJOR_VERSION, ENGINE_MINOR_VERSION));
 	Resp->SetNumberField(TEXT("port"), BoundPort);
 	Resp->SetObjectField(TEXT("counts"), CountsObj);
 	Resp->SetArrayField(TEXT("routes"), RoutesArr);
@@ -2313,7 +3260,7 @@ bool UUIForgeMCPEditorSubsystem::HandleInspectTheme(const FHttpServerRequest& Re
 	}
 
 	TSharedPtr<FJsonObject> SettingsObj = MakeShared<FJsonObject>();
-	SettingsObj->SetStringField(TEXT("GenrePack"), FUIForgePresetCatalog::GenreToString(Theme->GenrePack));
+	SettingsObj->SetStringField(TEXT("GenrePack"), FUIForgePresetCatalog::GenrePackToEnumString(Theme->GenrePack));
 	SettingsObj->SetStringField(TEXT("DisplayBadge"), Theme->DisplayBadge);
 	SettingsObj->SetBoolField(TEXT("bPreferSpritesOverMaterials"), Theme->bPreferSpritesOverMaterials);
 	SettingsObj->SetBoolField(TEXT("bEnableMaterialAnimations"), Theme->bEnableMaterialAnimations);
@@ -2378,18 +3325,22 @@ bool UUIForgeMCPEditorSubsystem::HandleScanWidget(const FHttpServerRequest& Requ
 
 	FString ThemePath;
 	const bool bHasThemePath = Body->TryGetStringField(TEXT("theme_path"), ThemePath) && !ThemePath.IsEmpty();
-	if (bHasThemePath && !IsSafeContentAssetPath(ThemePath))
+	if (bHasThemePath)
 	{
-		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'theme_path'."));
-		return true;
+		FString MutableErr;
+		if (!IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr);
+			return true;
+		}
 	}
 
 	FString GroupNameStr = TEXT("Default");
 	if (Body->TryGetStringField(TEXT("group_name"), GroupNameStr) && !GroupNameStr.IsEmpty())
 	{
-		if (!UIForgeMCPPrivate::IsValidIdentifierName(GroupNameStr))
+		if (!UIForgeMCPPrivate::IsValidGroupName(GroupNameStr))
 		{
-			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'group_name'. Use <=128 printable alphanumeric, '_', '-', or space characters."));
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'group_name'. Use <=128 ASCII alphanumeric, '_', '-', '.', '&', or space characters."));
 			return true;
 		}
 	}
@@ -2411,76 +3362,75 @@ bool UUIForgeMCPEditorSubsystem::HandleScanWidget(const FHttpServerRequest& Requ
 			SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
 			return true;
 		}
+		if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+			return true;
+		}
 	}
 
-	TArray<TSharedPtr<FJsonValue>> DiscoveredWidgets;
-	TArray<FName> DiscoveredNames;
-
-	WidgetBP->WidgetTree->ForEachWidget([&DiscoveredWidgets, &DiscoveredNames](UWidget* Widget)
+	TSharedPtr<FJsonObject> ScanJson;
+	FString ScanErr;
+	if (!FUIForgeWidgetTreeHelper::ScanWidgetElements(WidgetBP, ScanJson, ScanErr) || !ScanJson.IsValid())
 	{
-		if (!IsValid(Widget))
-		{
-			return;
-		}
+		SendJsonError(OnComplete, EHttpServerResponseCodes::ServerError, ScanErr.IsEmpty() ? TEXT("Failed to scan WidgetBlueprint.") : ScanErr);
+		return true;
+	}
 
-		const bool bRelevant = Widget->IsA<UButton>()
-			|| Widget->IsA<UBorder>()
-			|| Widget->IsA<UImage>()
-			|| Widget->IsA<UProgressBar>()
-			|| Widget->IsA<UTextBlock>();
-		if (!bRelevant)
-		{
-			return;
-		}
-
-		const FName Name = Widget->GetFName();
-		if (Name.IsNone())
-		{
-			return;
-		}
-
-		const FString NameStr = Name.ToString();
-		if (NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")))
-		{
-			return;
-		}
-
-		DiscoveredNames.AddUnique(Name);
-
-		TSharedPtr<FJsonObject> Item = MakeShared<FJsonObject>();
-		Item->SetStringField(TEXT("name"), NameStr);
-		Item->SetStringField(TEXT("class"), Widget->GetClass()->GetName());
-		DiscoveredWidgets.Add(MakeShared<FJsonValueObject>(Item));
-	});
-
-	if (IsValid(Theme) && DiscoveredNames.Num() > 0)
+	TArray<FName> SeedNames;
+	const TArray<TSharedPtr<FJsonValue>>* ElemArr = nullptr;
+	if (ScanJson->TryGetArrayField(TEXT("elements"), ElemArr) && ElemArr)
 	{
-		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPScanWidget", "UI Forge MCP: Scan Widget Into Theme"));
-		Theme->Modify();
-
-		for (const FName& ElemName : DiscoveredNames)
+		for (const TSharedPtr<FJsonValue>& Val : *ElemArr)
 		{
-			Theme->FindOrAddElementStyle(GroupName, ElemName);
+			if (!Val.IsValid() || Val->Type != EJson::Object) { continue; }
+			const TSharedPtr<FJsonObject>& ItemObj = Val->AsObject();
+			bool bIsContainer = false;
+			ItemObj->TryGetBoolField(TEXT("is_container"), bIsContainer);
+			if (bIsContainer) { continue; }
+			FString NameStr;
+			if (ItemObj->TryGetStringField(TEXT("name"), NameStr) && !NameStr.IsEmpty())
+			{
+				SeedNames.AddUnique(FName(*NameStr));
+			}
 		}
+	}
 
-		Theme->MarkPackageDirty();
+	if (IsValid(Theme) && SeedNames.Num() > 0)
+	{
+		{
+			FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPScanWidget", "UI Forge MCP: Scan Widget Into Theme"));
+			Theme->Modify();
+
+			for (const FName& ElemName : SeedNames)
+			{
+				Theme->FindOrAddElementStyle(GroupName, ElemName);
+			}
+
+			Theme->MarkPackageDirty();
+		}
 		Theme->OnThemeChanged.Broadcast(Theme);
 	}
 
-	AppendLog(TEXT("/uiforge/v1/scan_widget"), TEXT("200"), FString::Printf(TEXT("%s (%d widgets)"), *WidgetBP->GetName(), DiscoveredWidgets.Num()));
+	int32 Count = 0;
+	double CountNum = 0.0;
+	if (ScanJson->TryGetNumberField(TEXT("count"), CountNum))
+	{
+		Count = FMath::RoundToInt(CountNum);
+	}
+
+	AppendLog(TEXT("/uiforge/v1/scan_widget"), TEXT("200"), FString::Printf(TEXT("%s (%d widgets)"), *WidgetBP->GetName(), Count));
 	OnBridgeStateChanged.Broadcast();
 
-	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
-	Resp->SetBoolField(TEXT("ok"), true);
-	Resp->SetStringField(TEXT("widget_path"), WidgetBP->GetPathName());
-	Resp->SetNumberField(TEXT("count"), DiscoveredWidgets.Num());
-	Resp->SetArrayField(TEXT("elements"), DiscoveredWidgets);
+	ScanJson->SetBoolField(TEXT("ok"), true);
+	ScanJson->SetStringField(TEXT("widget_path"), WidgetBP->GetPathName());
 	if (IsValid(Theme))
 	{
-		Resp->SetStringField(TEXT("updated_theme"), Theme->GetPathName());
-		Resp->SetStringField(TEXT("group_name"), GroupName.ToString());
+		ScanJson->SetStringField(TEXT("updated_theme"), Theme->GetPathName());
+		ScanJson->SetStringField(TEXT("group_name"), GroupName.ToString());
+		ScanJson->SetNumberField(TEXT("seeded_count"), SeedNames.Num());
 	}
-	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, ScanJson);
 	return true;
 }
 
@@ -2500,9 +3450,10 @@ bool UUIForgeMCPEditorSubsystem::HandleSetElementStyle(const FHttpServerRequest&
 	}
 
 	FString ThemePath;
-	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsSafeContentAssetPath(ThemePath))
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
 	{
-		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'theme_path'."));
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
 		return true;
 	}
 
@@ -2510,6 +3461,11 @@ bool UUIForgeMCPEditorSubsystem::HandleSetElementStyle(const FHttpServerRequest&
 	if (!IsValid(Theme))
 	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
 		return true;
 	}
 
@@ -2538,18 +3494,28 @@ bool UUIForgeMCPEditorSubsystem::HandleSetElementStyle(const FHttpServerRequest&
 		return true;
 	}
 
-	UIForgeMCPPrivate::FThemeBackup Backup;
-	Backup.Capture(Theme);
-	FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPSetElementStyle", "UI Forge MCP: Set Element Style"));
-	Theme->Modify();
-	if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+	bool bApplied = false;
 	{
-		Backup.Restore(Theme);
-		Transaction.Cancel();
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPSetElementStyle", "UI Forge MCP: Set Element Style"));
+		Theme->Modify();
+		if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+		{
+			Backup.Restore(Theme);
+			Transaction.Cancel();
+		}
+		else
+		{
+			Theme->MarkPackageDirty();
+			bApplied = true;
+		}
+	}
+	if (!bApplied)
+	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
 		return true;
 	}
-	Theme->MarkPackageDirty();
 	Theme->OnThemeChanged.Broadcast(Theme);
 
 	AppendLog(TEXT("/uiforge/v1/set_element_style"), TEXT("200"), Op.Summary);
@@ -2583,9 +3549,10 @@ bool UUIForgeMCPEditorSubsystem::HandleSetGlobalSettings(const FHttpServerReques
 	}
 
 	FString ThemePath;
-	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsSafeContentAssetPath(ThemePath))
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
 	{
-		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'theme_path'."));
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
 		return true;
 	}
 
@@ -2593,6 +3560,11 @@ bool UUIForgeMCPEditorSubsystem::HandleSetGlobalSettings(const FHttpServerReques
 	if (!IsValid(Theme))
 	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
 		return true;
 	}
 
@@ -2621,18 +3593,28 @@ bool UUIForgeMCPEditorSubsystem::HandleSetGlobalSettings(const FHttpServerReques
 		return true;
 	}
 
-	UIForgeMCPPrivate::FThemeBackup Backup;
-	Backup.Capture(Theme);
-	FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPSetGlobalSettings", "UI Forge MCP: Set Global Theme Settings"));
-	Theme->Modify();
-	if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+	bool bApplied = false;
 	{
-		Backup.Restore(Theme);
-		Transaction.Cancel();
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPSetGlobalSettings", "UI Forge MCP: Set Global Theme Settings"));
+		Theme->Modify();
+		if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+		{
+			Backup.Restore(Theme);
+			Transaction.Cancel();
+		}
+		else
+		{
+			Theme->MarkPackageDirty();
+			bApplied = true;
+		}
+	}
+	if (!bApplied)
+	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
 		return true;
 	}
-	Theme->MarkPackageDirty();
 	Theme->OnThemeChanged.Broadcast(Theme);
 
 	AppendLog(TEXT("/uiforge/v1/set_global_settings"), TEXT("200"), Op.Summary);
@@ -2661,9 +3643,10 @@ bool UUIForgeMCPEditorSubsystem::HandleSaveTheme(const FHttpServerRequest& Reque
 	}
 
 	FString ThemePath;
-	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsSafeContentAssetPath(ThemePath))
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
 	{
-		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'theme_path'."));
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
 		return true;
 	}
 
@@ -2671,6 +3654,11 @@ bool UUIForgeMCPEditorSubsystem::HandleSaveTheme(const FHttpServerRequest& Reque
 	if (!IsValid(Theme))
 	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
 		return true;
 	}
 
@@ -2724,9 +3712,10 @@ bool UUIForgeMCPEditorSubsystem::HandleBatch(const FHttpServerRequest& Request, 
 	{
 		Body->TryGetStringField(TEXT("theme"), ThemePath);
 	}
-	if (!IsSafeContentAssetPath(ThemePath))
+	FString MutableErr;
+	if (!IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
 	{
-		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'theme_path'/'theme'."));
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr);
 		return true;
 	}
 
@@ -2746,6 +3735,11 @@ bool UUIForgeMCPEditorSubsystem::HandleBatch(const FHttpServerRequest& Request, 
 	if (!IsValid(Theme))
 	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
 		return true;
 	}
 
@@ -2782,6 +3776,10 @@ bool UUIForgeMCPEditorSubsystem::HandleBatch(const FHttpServerRequest& Request, 
 		}
 
 		// Simulate cumulative FX layer counts across batch ops so dry-run rejects >16 layers up front.
+		if (!Op.ElementName.IsEmpty() && Op.OpType == TEXT("remove_element_style"))
+		{
+			SimulatedFXLayers.FindOrAdd(FName(*Op.ElementName)).Reset();
+		}
 		if (!Op.ElementName.IsEmpty() && (Op.OpType == TEXT("add_fx_layer") || Op.OpType == TEXT("remove_fx_layer") || Op.OpType == TEXT("clear_fx_layers")))
 		{
 			const FName ElemKey(*Op.ElementName);
@@ -2862,22 +3860,35 @@ bool UUIForgeMCPEditorSubsystem::HandleBatch(const FHttpServerRequest& Request, 
 		return true;
 	}
 
-	UIForgeMCPPrivate::FThemeBackup Backup;
-	Backup.Capture(Theme);
-	FScopedTransaction Transaction(FText::FromString(TxName));
-	Theme->Modify();
-	for (int32 Idx = 0; Idx < ValidatedOps.Num(); ++Idx)
+	bool bBatchOk = true;
+	FString BatchFailMsg;
 	{
-		FString ApplyErr;
-		if (!ApplyValidatedOpToTheme(Theme, ValidatedOps[Idx], ApplyErr))
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(FText::FromString(TxName));
+		Theme->Modify();
+		for (int32 Idx = 0; Idx < ValidatedOps.Num(); ++Idx)
 		{
-			Backup.Restore(Theme);
-			Transaction.Cancel();
-			SendJsonError(OnComplete, EHttpServerResponseCodes::ServerError, FString::Printf(TEXT("Op[%d] failed: %s"), Idx, *ApplyErr));
-			return true;
+			FString ApplyErr;
+			if (!ApplyValidatedOpToTheme(Theme, ValidatedOps[Idx], ApplyErr))
+			{
+				Backup.Restore(Theme);
+				Transaction.Cancel();
+				BatchFailMsg = FString::Printf(TEXT("Op[%d] failed: %s"), Idx, *ApplyErr);
+				bBatchOk = false;
+				break;
+			}
+		}
+		if (bBatchOk)
+		{
+			Theme->MarkPackageDirty();
 		}
 	}
-	Theme->MarkPackageDirty();
+	if (!bBatchOk)
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::ServerError, BatchFailMsg);
+		return true;
+	}
 	Theme->OnThemeChanged.Broadcast(Theme);
 
 	AppendLog(TEXT("/uiforge/v1/batch"), TEXT("200"), FString::Printf(TEXT("Applied %d ops (%s)"), ValidatedOps.Num(), *TxName));
@@ -2901,6 +3912,7 @@ bool UUIForgeMCPEditorSubsystem::HandleCommitBatch(const FHttpServerRequest& Req
 		return true;
 	}
 
+	bool bAllowPluginContent = false;
 	if (Request.Body.Num() > 0)
 	{
 		TSharedPtr<FJsonObject> Body;
@@ -2909,6 +3921,14 @@ bool UUIForgeMCPEditorSubsystem::HandleCommitBatch(const FHttpServerRequest& Req
 		{
 			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
 			return true;
+		}
+		if (Body->HasField(TEXT("allow_plugin_content")))
+		{
+			if (!Body->TryGetBoolField(TEXT("allow_plugin_content"), bAllowPluginContent))
+			{
+				SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Field 'allow_plugin_content' must be a boolean."));
+				return true;
+			}
 		}
 		FString ExpectedBatchId;
 		if (Body->TryGetStringField(TEXT("batch_id"), ExpectedBatchId) && !ExpectedBatchId.IsEmpty())
@@ -2924,7 +3944,7 @@ bool UUIForgeMCPEditorSubsystem::HandleCommitBatch(const FHttpServerRequest& Req
 
 	FString CommitErr;
 	int32 AppliedCount = 0;
-	if (!CommitPendingBatch(CommitErr, AppliedCount))
+	if (!CommitPendingBatch(CommitErr, AppliedCount, bAllowPluginContent))
 	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, CommitErr);
 		return true;
@@ -2970,9 +3990,10 @@ bool UUIForgeMCPEditorSubsystem::HandleAddFXLayer(const FHttpServerRequest& Requ
 	}
 
 	FString ThemePath;
-	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsSafeContentAssetPath(ThemePath))
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
 	{
-		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'theme_path'."));
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
 		return true;
 	}
 
@@ -2980,6 +4001,11 @@ bool UUIForgeMCPEditorSubsystem::HandleAddFXLayer(const FHttpServerRequest& Requ
 	if (!IsValid(Theme))
 	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
 		return true;
 	}
 
@@ -3004,18 +4030,28 @@ bool UUIForgeMCPEditorSubsystem::HandleAddFXLayer(const FHttpServerRequest& Requ
 		return true;
 	}
 
-	UIForgeMCPPrivate::FThemeBackup Backup;
-	Backup.Capture(Theme);
-	FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPAddFXLayer", "UI Forge MCP: Add FX Layer"));
-	Theme->Modify();
-	if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+	bool bApplied = false;
 	{
-		Backup.Restore(Theme);
-		Transaction.Cancel();
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPAddFXLayer", "UI Forge MCP: Add FX Layer"));
+		Theme->Modify();
+		if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+		{
+			Backup.Restore(Theme);
+			Transaction.Cancel();
+		}
+		else
+		{
+			Theme->MarkPackageDirty();
+			bApplied = true;
+		}
+	}
+	if (!bApplied)
+	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
 		return true;
 	}
-	Theme->MarkPackageDirty();
 	Theme->OnThemeChanged.Broadcast(Theme);
 
 	AppendLog(TEXT("/uiforge/v1/add_fx_layer"), TEXT("200"), Op.Summary);
@@ -3045,9 +4081,10 @@ bool UUIForgeMCPEditorSubsystem::HandleRemoveFXLayer(const FHttpServerRequest& R
 	}
 
 	FString ThemePath;
-	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsSafeContentAssetPath(ThemePath))
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
 	{
-		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'theme_path'."));
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
 		return true;
 	}
 
@@ -3055,6 +4092,11 @@ bool UUIForgeMCPEditorSubsystem::HandleRemoveFXLayer(const FHttpServerRequest& R
 	if (!IsValid(Theme))
 	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
 		return true;
 	}
 
@@ -3079,18 +4121,28 @@ bool UUIForgeMCPEditorSubsystem::HandleRemoveFXLayer(const FHttpServerRequest& R
 		return true;
 	}
 
-	UIForgeMCPPrivate::FThemeBackup Backup;
-	Backup.Capture(Theme);
-	FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPRemoveFXLayer", "UI Forge MCP: Remove FX Layer"));
-	Theme->Modify();
-	if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+	bool bApplied = false;
 	{
-		Backup.Restore(Theme);
-		Transaction.Cancel();
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPRemoveFXLayer", "UI Forge MCP: Remove FX Layer"));
+		Theme->Modify();
+		if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+		{
+			Backup.Restore(Theme);
+			Transaction.Cancel();
+		}
+		else
+		{
+			Theme->MarkPackageDirty();
+			bApplied = true;
+		}
+	}
+	if (!bApplied)
+	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
 		return true;
 	}
-	Theme->MarkPackageDirty();
 	Theme->OnThemeChanged.Broadcast(Theme);
 
 	AppendLog(TEXT("/uiforge/v1/remove_fx_layer"), TEXT("200"), Op.Summary);
@@ -3120,9 +4172,10 @@ bool UUIForgeMCPEditorSubsystem::HandleApplyQuickPreset(const FHttpServerRequest
 	}
 
 	FString ThemePath;
-	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsSafeContentAssetPath(ThemePath))
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
 	{
-		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'theme_path'."));
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
 		return true;
 	}
 
@@ -3130,6 +4183,11 @@ bool UUIForgeMCPEditorSubsystem::HandleApplyQuickPreset(const FHttpServerRequest
 	if (!IsValid(Theme))
 	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
 		return true;
 	}
 
@@ -3154,18 +4212,28 @@ bool UUIForgeMCPEditorSubsystem::HandleApplyQuickPreset(const FHttpServerRequest
 		return true;
 	}
 
-	UIForgeMCPPrivate::FThemeBackup Backup;
-	Backup.Capture(Theme);
-	FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPApplyQuickPreset", "UI Forge MCP: Apply Quick Preset"));
-	Theme->Modify();
-	if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+	bool bApplied = false;
 	{
-		Backup.Restore(Theme);
-		Transaction.Cancel();
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPApplyQuickPreset", "UI Forge MCP: Apply Quick Preset"));
+		Theme->Modify();
+		if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+		{
+			Backup.Restore(Theme);
+			Transaction.Cancel();
+		}
+		else
+		{
+			Theme->MarkPackageDirty();
+			bApplied = true;
+		}
+	}
+	if (!bApplied)
+	{
 		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
 		return true;
 	}
-	Theme->MarkPackageDirty();
 	Theme->OnThemeChanged.Broadcast(Theme);
 
 	AppendLog(TEXT("/uiforge/v1/apply_quick_preset"), TEXT("200"), Op.Summary);
@@ -3190,6 +4258,8 @@ bool UUIForgeMCPEditorSubsystem::HandleGetMotionPresets(const FHttpServerRequest
 		return true;
 	}
 
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
+
 	TArray<TSharedPtr<FJsonValue>> BuiltInArr;
 	for (const FUIForgeFXLayerPreset& P : FUIForgePresetCatalog::GetFXLayerPresets())
 	{
@@ -3202,7 +4272,7 @@ bool UUIForgeMCPEditorSubsystem::HandleGetMotionPresets(const FHttpServerRequest
 	}
 
 	TArray<FUIForgeCustomMotionRecipe> CustomRecipes;
-	FUIForgePresetCatalog::LoadCustomMotionPresets(CustomRecipes);
+	const bool bMotionPresetsLoaded = FUIForgePresetCatalog::LoadCustomMotionPresets(CustomRecipes);
 	TArray<TSharedPtr<FJsonValue>> CustomArr;
 	for (const FUIForgeCustomMotionRecipe& Recipe : CustomRecipes)
 	{
@@ -3217,6 +4287,14 @@ bool UUIForgeMCPEditorSubsystem::HandleGetMotionPresets(const FHttpServerRequest
 		RObj->SetStringField(TEXT("prompt"), Req.Prompt);
 		RObj->SetNumberField(TEXT("count"), Req.Count);
 		RObj->SetStringField(TEXT("timestamp"), Req.Timestamp);
+		if (!Req.ElementName.IsEmpty())
+		{
+			RObj->SetStringField(TEXT("element_name"), Req.ElementName);
+		}
+		if (!Req.ThemePath.IsEmpty())
+		{
+			RObj->SetStringField(TEXT("theme_path"), Req.ThemePath);
+		}
 		PendingArr.Add(MakeShared<FJsonValueObject>(RObj));
 	}
 
@@ -3225,6 +4303,10 @@ bool UUIForgeMCPEditorSubsystem::HandleGetMotionPresets(const FHttpServerRequest
 	Resp->SetArrayField(TEXT("built_in"), BuiltInArr);
 	Resp->SetArrayField(TEXT("custom"), CustomArr);
 	Resp->SetArrayField(TEXT("pending_requests"), PendingArr);
+	if (!bMotionPresetsLoaded)
+	{
+		Resp->SetStringField(TEXT("load_error"), FString::Printf(TEXT("Failed to load custom motion presets from %s (file may be unreadable or corrupt JSON)."), *FUIForgePresetCatalog::GetCustomMotionPresetsFilePath()));
+	}
 	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
 	return true;
 }
@@ -3255,14 +4337,42 @@ bool UUIForgeMCPEditorSubsystem::HandleRequestMotionPresets(const FHttpServerReq
 	Body->TryGetNumberField(TEXT("count"), CountVal);
 	const int32 Count = FMath::RoundToInt(UIForgeMCPPrivate::SanitizeFiniteClamp(CountVal, 3.0f, 1.0f, 12.0f));
 
+	FString ElementName;
+	Body->TryGetStringField(TEXT("element_name"), ElementName);
+	ElementName = ElementName.TrimStartAndEnd();
+	if (!ElementName.IsEmpty() && !UIForgeMCPPrivate::IsValidIdentifierName(ElementName))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'element_name'."));
+		return true;
+	}
+
+	FString ThemePath;
+	if (Body->TryGetStringField(TEXT("theme_path"), ThemePath))
+	{
+		ThemePath = ThemePath.TrimStartAndEnd();
+		if (!ThemePath.IsEmpty() && !IsSafeContentAssetPath(ThemePath))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'theme_path'."));
+			return true;
+		}
+	}
+
 	FString RequestId;
 	FString FullPrompt;
-	EnqueueMotionRequest(Prompt, Count, RequestId, FullPrompt);
+	EnqueueMotionRequest(Prompt, Count, RequestId, FullPrompt, ElementName, ThemePath);
 
 	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
 	Resp->SetBoolField(TEXT("ok"), true);
 	Resp->SetStringField(TEXT("request_id"), RequestId);
 	Resp->SetNumberField(TEXT("count"), Count);
+	if (!ElementName.IsEmpty())
+	{
+		Resp->SetStringField(TEXT("element_name"), ElementName);
+	}
+	if (!ThemePath.IsEmpty())
+	{
+		Resp->SetStringField(TEXT("theme_path"), ThemePath);
+	}
 	Resp->SetStringField(TEXT("agent_prompt"), FullPrompt);
 	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
 	return true;
@@ -3274,6 +4384,8 @@ bool UUIForgeMCPEditorSubsystem::HandleAddMotionPresets(const FHttpServerRequest
 	{
 		return true;
 	}
+
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
 
 	if (Request.Body.Num() == 0)
 	{
@@ -3308,8 +4420,36 @@ bool UUIForgeMCPEditorSubsystem::HandleAddMotionPresets(const FHttpServerRequest
 		return true;
 	}
 
-	const int32 ClearedRequests = PendingMotionRequests.Num();
-	PendingMotionRequests.Reset();
+	int32 ClearedRequests = 0;
+	FString TargetReqId;
+	if (RawBody.TrimStartAndEnd().StartsWith(TEXT("{")))
+	{
+		TSharedPtr<FJsonObject> RootObj;
+		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(RawBody);
+		if (FJsonSerializer::Deserialize(Reader, RootObj) && RootObj.IsValid())
+		{
+			RootObj->TryGetStringField(TEXT("request_id"), TargetReqId);
+		}
+	}
+	if (TargetReqId.IsEmpty())
+	{
+		if (const FString* QReq = Request.QueryParams.Find(TEXT("request_id")))
+		{
+			TargetReqId = *QReq;
+		}
+	}
+	if (!TargetReqId.IsEmpty() && !TargetReqId.Equals(TEXT("all"), ESearchCase::IgnoreCase))
+	{
+		ClearedRequests = PendingMotionRequests.RemoveAll([&TargetReqId](const FUIForgeMotionRequest& Req)
+		{
+			return Req.RequestId == TargetReqId;
+		});
+	}
+	else
+	{
+		ClearedRequests = PendingMotionRequests.Num();
+		PendingMotionRequests.Reset();
+	}
 
 	AppendLog(TEXT("/uiforge/v1/presets/motion"), TEXT("200"),
 		FString::Printf(TEXT("Added %d, updated %d custom motion preset(s), cleared %d pending request(s)"), Added, Updated, ClearedRequests));
@@ -3334,6 +4474,8 @@ bool UUIForgeMCPEditorSubsystem::HandleGetOverlayPresets(const FHttpServerReques
 		return true;
 	}
 
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
+
 	TArray<TSharedPtr<FJsonValue>> BuiltInArr;
 	for (const FUIForgeOverlayPresetInfo& P : FUIForgePresetCatalog::GetOverlayFXPresets())
 	{
@@ -3353,7 +4495,7 @@ bool UUIForgeMCPEditorSubsystem::HandleGetOverlayPresets(const FHttpServerReques
 	}
 
 	TArray<FUIForgeCustomOverlayPreset> CustomPresets;
-	FUIForgePresetCatalog::LoadCustomOverlayPresets(CustomPresets);
+	const bool bOverlayPresetsLoaded = FUIForgePresetCatalog::LoadCustomOverlayPresets(CustomPresets);
 	TArray<TSharedPtr<FJsonValue>> CustomArr;
 	for (const FUIForgeCustomOverlayPreset& Preset : CustomPresets)
 	{
@@ -3368,6 +4510,14 @@ bool UUIForgeMCPEditorSubsystem::HandleGetOverlayPresets(const FHttpServerReques
 		RObj->SetStringField(TEXT("prompt"), Req.Prompt);
 		RObj->SetNumberField(TEXT("count"), Req.Count);
 		RObj->SetStringField(TEXT("timestamp"), Req.Timestamp);
+		if (!Req.ElementName.IsEmpty())
+		{
+			RObj->SetStringField(TEXT("element_name"), Req.ElementName);
+		}
+		if (!Req.ThemePath.IsEmpty())
+		{
+			RObj->SetStringField(TEXT("theme_path"), Req.ThemePath);
+		}
 		PendingArr.Add(MakeShared<FJsonValueObject>(RObj));
 	}
 
@@ -3376,6 +4526,10 @@ bool UUIForgeMCPEditorSubsystem::HandleGetOverlayPresets(const FHttpServerReques
 	Resp->SetArrayField(TEXT("built_in"), BuiltInArr);
 	Resp->SetArrayField(TEXT("custom"), CustomArr);
 	Resp->SetArrayField(TEXT("pending_requests"), PendingArr);
+	if (!bOverlayPresetsLoaded)
+	{
+		Resp->SetStringField(TEXT("load_error"), FString::Printf(TEXT("Failed to load custom overlay presets from %s (file may be unreadable or corrupt JSON)."), *FUIForgePresetCatalog::GetCustomOverlayPresetsFilePath()));
+	}
 	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
 	return true;
 }
@@ -3406,14 +4560,42 @@ bool UUIForgeMCPEditorSubsystem::HandleRequestOverlayPresets(const FHttpServerRe
 	Body->TryGetNumberField(TEXT("count"), CountVal);
 	const int32 Count = FMath::RoundToInt(UIForgeMCPPrivate::SanitizeFiniteClamp(CountVal, 3.0f, 1.0f, 12.0f));
 
+	FString ElementName;
+	Body->TryGetStringField(TEXT("element_name"), ElementName);
+	ElementName = ElementName.TrimStartAndEnd();
+	if (!ElementName.IsEmpty() && !UIForgeMCPPrivate::IsValidIdentifierName(ElementName))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'element_name'."));
+		return true;
+	}
+
+	FString ThemePath;
+	if (Body->TryGetStringField(TEXT("theme_path"), ThemePath))
+	{
+		ThemePath = ThemePath.TrimStartAndEnd();
+		if (!ThemePath.IsEmpty() && !IsSafeContentAssetPath(ThemePath))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'theme_path'."));
+			return true;
+		}
+	}
+
 	FString RequestId;
 	FString FullPrompt;
-	EnqueueOverlayRequest(Prompt, Count, RequestId, FullPrompt);
+	EnqueueOverlayRequest(Prompt, Count, RequestId, FullPrompt, ElementName, ThemePath);
 
 	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
 	Resp->SetBoolField(TEXT("ok"), true);
 	Resp->SetStringField(TEXT("request_id"), RequestId);
 	Resp->SetNumberField(TEXT("count"), Count);
+	if (!ElementName.IsEmpty())
+	{
+		Resp->SetStringField(TEXT("element_name"), ElementName);
+	}
+	if (!ThemePath.IsEmpty())
+	{
+		Resp->SetStringField(TEXT("theme_path"), ThemePath);
+	}
 	Resp->SetStringField(TEXT("agent_prompt"), FullPrompt);
 	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
 	return true;
@@ -3425,6 +4607,8 @@ bool UUIForgeMCPEditorSubsystem::HandleAddOverlayPresets(const FHttpServerReques
 	{
 		return true;
 	}
+
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
 
 	if (Request.Body.Num() == 0)
 	{
@@ -3459,8 +4643,36 @@ bool UUIForgeMCPEditorSubsystem::HandleAddOverlayPresets(const FHttpServerReques
 		return true;
 	}
 
-	const int32 ClearedRequests = PendingOverlayRequests.Num();
-	PendingOverlayRequests.Reset();
+	int32 ClearedRequests = 0;
+	FString TargetReqId;
+	if (RawBody.TrimStartAndEnd().StartsWith(TEXT("{")))
+	{
+		TSharedPtr<FJsonObject> RootObj;
+		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(RawBody);
+		if (FJsonSerializer::Deserialize(Reader, RootObj) && RootObj.IsValid())
+		{
+			RootObj->TryGetStringField(TEXT("request_id"), TargetReqId);
+		}
+	}
+	if (TargetReqId.IsEmpty())
+	{
+		if (const FString* QReq = Request.QueryParams.Find(TEXT("request_id")))
+		{
+			TargetReqId = *QReq;
+		}
+	}
+	if (!TargetReqId.IsEmpty() && !TargetReqId.Equals(TEXT("all"), ESearchCase::IgnoreCase))
+	{
+		ClearedRequests = PendingOverlayRequests.RemoveAll([&TargetReqId](const FUIForgeMotionRequest& Req)
+		{
+			return Req.RequestId == TargetReqId;
+		});
+	}
+	else
+	{
+		ClearedRequests = PendingOverlayRequests.Num();
+		PendingOverlayRequests.Reset();
+	}
 
 	AppendLog(TEXT("/uiforge/v1/presets/overlay"), TEXT("200"),
 		FString::Printf(TEXT("Added %d, updated %d custom overlay preset(s), cleared %d pending request(s)"), Added, Updated, ClearedRequests));
@@ -3511,6 +4723,1914 @@ bool UUIForgeMCPEditorSubsystem::HandleListProjects(const FHttpServerRequest& Re
 	Resp->SetBoolField(TEXT("ok"), true);
 	Resp->SetNumberField(TEXT("count"), ProjArr.Num());
 	Resp->SetArrayField(TEXT("projects"), ProjArr);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+namespace UIForgeMCPCRUDPrivate
+{
+	EHttpServerResponseCodes HttpStatusFromHint(int32 Hint)
+	{
+		if (Hint == 404) { return EHttpServerResponseCodes::NotFound; }
+		if (Hint >= 500) { return EHttpServerResponseCodes::ServerError; }
+		if (Hint >= 400) { return EHttpServerResponseCodes::BadRequest; }
+		return EHttpServerResponseCodes::Ok;
+	}
+
+	bool ParseScopeParam(const FHttpServerRequest& Request, EUIForgeAssetScope& OutScope, FString& OutError)
+	{
+		OutScope = EUIForgeAssetScope::Plugin;
+		if (const FString* ScopeStr = Request.QueryParams.Find(TEXT("scope")))
+		{
+			if (ScopeStr->Equals(TEXT("plugin"), ESearchCase::IgnoreCase)) { OutScope = EUIForgeAssetScope::Plugin; return true; }
+			if (ScopeStr->Equals(TEXT("project"), ESearchCase::IgnoreCase)) { OutScope = EUIForgeAssetScope::Project; return true; }
+			if (ScopeStr->Equals(TEXT("all"), ESearchCase::IgnoreCase)) { OutScope = EUIForgeAssetScope::All; return true; }
+			OutError = FString::Printf(TEXT("Invalid scope '%s'. Expected plugin, project, or all."), **ScopeStr);
+			return false;
+		}
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> BuildAssetListResponse(const TArray<FString>& AllPaths, const FHttpServerRequest& Request, const TCHAR* ArrayKey)
+	{
+		int32 Limit = 200;
+		int32 Offset = 0;
+		if (const FString* LimitStr = Request.QueryParams.Find(TEXT("limit")))
+		{
+			Limit = FMath::Clamp(FCString::Atoi(**LimitStr), 1, 2000);
+		}
+		if (const FString* OffsetStr = Request.QueryParams.Find(TEXT("offset")))
+		{
+			Offset = FMath::Max(0, FCString::Atoi(**OffsetStr));
+		}
+
+		TArray<TSharedPtr<FJsonValue>> SliceArr;
+		const int32 EndIdx = FMath::Min(AllPaths.Num(), Offset + Limit);
+		for (int32 i = Offset; i < EndIdx; ++i)
+		{
+			SliceArr.Add(MakeShared<FJsonValueString>(AllPaths[i]));
+		}
+
+		TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+		Resp->SetBoolField(TEXT("ok"), true);
+		Resp->SetNumberField(TEXT("total"), AllPaths.Num());
+		Resp->SetNumberField(TEXT("offset"), Offset);
+		Resp->SetNumberField(TEXT("limit"), Limit);
+		Resp->SetNumberField(TEXT("count"), SliceArr.Num());
+		Resp->SetArrayField(ArrayKey, SliceArr);
+		return Resp;
+	}
+
+	bool ParseSlotSpecFromJson(const TSharedPtr<FJsonObject>& Body, FUIForgeWidgetSlotSpec& OutSpec, FString& OutError)
+	{
+		if (!Body.IsValid())
+		{
+			return true;
+		}
+
+		FString ParentNameStr;
+		if (Body->TryGetStringField(TEXT("parent_name"), ParentNameStr) && !ParentNameStr.IsEmpty())
+		{
+			if (!UIForgeMCPPrivate::IsValidIdentifierName(ParentNameStr))
+			{
+				OutError = FString::Printf(TEXT("Invalid 'parent_name': '%s'."), *ParentNameStr);
+				return false;
+			}
+			OutSpec.ParentName = ParentNameStr;
+		}
+
+		FString AnchorStr;
+		if (Body->HasField(TEXT("anchor")))
+		{
+			if (!Body->TryGetStringField(TEXT("anchor"), AnchorStr))
+			{
+				OutError = TEXT("Field 'anchor' must be a string.");
+				return false;
+			}
+			EUIForgeAnchorPreset Preset = EUIForgeAnchorPreset::TopLeft;
+			if (!FUIForgeWidgetTreeHelper::ParseAnchorPreset(AnchorStr, Preset))
+			{
+				OutError = FString::Printf(TEXT("Invalid 'anchor': '%s'."), *AnchorStr);
+				return false;
+			}
+			OutSpec.AnchorPreset = Preset;
+			if (Preset == EUIForgeAnchorPreset::StretchFill)
+			{
+				OutSpec.bStretchFill = true;
+			}
+		}
+
+		bool bPresent = false;
+		float FVal = 0.0f;
+		if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(Body, TEXT("x"), -4000.0f, 4000.0f, bPresent, FVal, OutError)) { return false; }
+		if (bPresent) { OutSpec.PosX = FVal; }
+		if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(Body, TEXT("y"), -4000.0f, 4000.0f, bPresent, FVal, OutError)) { return false; }
+		if (bPresent) { OutSpec.PosY = FVal; }
+		if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(Body, TEXT("width"), 8.0f, 4096.0f, bPresent, FVal, OutError)) { return false; }
+		if (bPresent) { OutSpec.Width = FVal; }
+		if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(Body, TEXT("height"), 8.0f, 4096.0f, bPresent, FVal, OutError)) { return false; }
+		if (bPresent) { OutSpec.Height = FVal; }
+		if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(Body, TEXT("z_order"), -100.0f, 1000.0f, bPresent, FVal, OutError)) { return false; }
+		if (bPresent) { OutSpec.ZOrder = FMath::RoundToInt(FVal); }
+
+		if (Body->HasField(TEXT("padding")))
+		{
+			FMargin PadMargin(0.0f);
+			if (!UIForgeMCPPrivate::JsonToMarginStrict(Body->TryGetField(TEXT("padding")), PadMargin, -256.0f, 512.0f, TEXT("padding"), OutError))
+			{
+				return false;
+			}
+			OutSpec.Padding = PadMargin;
+		}
+
+		bool bBoolVal = false;
+		if (Body->TryGetBoolField(TEXT("visible"), bBoolVal)) { OutSpec.bVisible = bBoolVal; }
+		if (Body->TryGetBoolField(TEXT("auto_size"), bBoolVal)) { OutSpec.bAutoSize = bBoolVal; }
+
+		FString TextVal;
+		if (Body->TryGetStringField(TEXT("text"), TextVal))
+		{
+			OutSpec.Text = TextVal.Left(512);
+		}
+		if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(Body, TEXT("font_size"), 6.0f, 140.0f, bPresent, FVal, OutError)) { return false; }
+		if (bPresent) { OutSpec.FontSize = FMath::RoundToInt(FVal); }
+		if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(Body, TEXT("percent"), 0.0f, 1.0f, bPresent, FVal, OutError)) { return false; }
+		if (bPresent) { OutSpec.Percent = FVal; }
+
+		if (Body->HasField(TEXT("text_color")))
+		{
+			FLinearColor Color = FLinearColor::White;
+			if (!UIForgeMCPPrivate::JsonToColor(Body->TryGetField(TEXT("text_color")), Color))
+			{
+				OutError = TEXT("Invalid 'text_color'; expected {r,g,b,a} or [r,g,b(,a)].");
+				return false;
+			}
+			OutSpec.TextColor = Color;
+		}
+		if (Body->HasField(TEXT("fill_color")))
+		{
+			FLinearColor Color = FLinearColor::White;
+			if (!UIForgeMCPPrivate::JsonToColor(Body->TryGetField(TEXT("fill_color")), Color))
+			{
+				OutError = TEXT("Invalid 'fill_color'; expected {r,g,b,a} or [r,g,b(,a)].");
+				return false;
+			}
+			OutSpec.FillColor = Color;
+		}
+
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> BuildCRUDResponse(UWidgetBlueprint* WidgetBP, const FUIForgeWidgetCRUDResult& Res)
+	{
+		TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+		Resp->SetBoolField(TEXT("ok"), Res.bOk);
+		if (IsValid(WidgetBP))
+		{
+			Resp->SetStringField(TEXT("widget_path"), WidgetBP->GetPathName());
+		}
+		if (!Res.ElementName.IsNone())
+		{
+			Resp->SetStringField(TEXT("element_name"), Res.ElementName.ToString());
+		}
+		if (!Res.LabelElementName.IsNone())
+		{
+			Resp->SetStringField(TEXT("label_element_name"), Res.LabelElementName.ToString());
+		}
+		if (Res.RemovedNames.Num() > 0)
+		{
+			TArray<TSharedPtr<FJsonValue>> Arr;
+			for (const FName& N : Res.RemovedNames) { Arr.Add(MakeShared<FJsonValueString>(N.ToString())); }
+			Resp->SetArrayField(TEXT("removed_names"), Arr);
+			Resp->SetNumberField(TEXT("removed_count"), Res.RemovedNames.Num());
+		}
+		if (!Res.SavedFile.IsEmpty())
+		{
+			Resp->SetStringField(TEXT("saved_file"), Res.SavedFile);
+		}
+		if (Res.CompileErrors.Num() > 0)
+		{
+			TArray<TSharedPtr<FJsonValue>> ErrArr;
+			for (const FString& E : Res.CompileErrors) { ErrArr.Add(MakeShared<FJsonValueString>(E)); }
+			Resp->SetArrayField(TEXT("compile_errors"), ErrArr);
+		}
+		return Resp;
+	}
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleListMaterials(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	EUIForgeAssetScope Scope = EUIForgeAssetScope::Plugin;
+	FString ScopeErr;
+	if (!UIForgeMCPCRUDPrivate::ParseScopeParam(Request, Scope, ScopeErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ScopeErr);
+		return true;
+	}
+
+	TArray<FString> Paths;
+	FUIForgePresetCatalog::DiscoverMaterialsByScope(Scope, Paths, 2000);
+	TSharedPtr<FJsonObject> Resp = UIForgeMCPCRUDPrivate::BuildAssetListResponse(Paths, Request, TEXT("materials"));
+	AppendLog(TEXT("/uiforge/v1/materials"), TEXT("200"), FString::Printf(TEXT("%d materials"), Paths.Num()));
+	OnBridgeStateChanged.Broadcast();
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleListTextures(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	EUIForgeAssetScope Scope = EUIForgeAssetScope::Plugin;
+	FString ScopeErr;
+	if (!UIForgeMCPCRUDPrivate::ParseScopeParam(Request, Scope, ScopeErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ScopeErr);
+		return true;
+	}
+
+	TArray<FString> Paths;
+	FUIForgePresetCatalog::DiscoverTexturesByScope(Scope, Paths, 2000);
+	TSharedPtr<FJsonObject> Resp = UIForgeMCPCRUDPrivate::BuildAssetListResponse(Paths, Request, TEXT("textures"));
+	AppendLog(TEXT("/uiforge/v1/textures"), TEXT("200"), FString::Printf(TEXT("%d textures"), Paths.Num()));
+	OnBridgeStateChanged.Broadcast();
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleGetPendingBatch(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetBoolField(TEXT("has_pending_batch"), HasPendingBatch());
+	Resp->SetStringField(TEXT("batch_id"), PendingBatchId);
+	Resp->SetStringField(TEXT("theme_path"), PendingBatchThemePath);
+	Resp->SetStringField(TEXT("transaction_name"), PendingBatchTransactionName);
+	Resp->SetNumberField(TEXT("op_count"), PendingBatchOps.Num());
+
+	TArray<TSharedPtr<FJsonValue>> OpsArr;
+	for (const FUIForgePendingBatchOp& Op : PendingBatchOps)
+	{
+		TSharedPtr<FJsonObject> OObj = MakeShared<FJsonObject>();
+		OObj->SetStringField(TEXT("op"), Op.OpType);
+		OObj->SetStringField(TEXT("element_name"), Op.ElementName);
+		OObj->SetStringField(TEXT("group_name"), Op.GroupName);
+		OObj->SetStringField(TEXT("summary"), Op.Summary);
+		OObj->SetStringField(TEXT("before"), Op.BeforeText);
+		OObj->SetStringField(TEXT("after"), Op.AfterText);
+		OpsArr.Add(MakeShared<FJsonValueObject>(OObj));
+	}
+	Resp->SetArrayField(TEXT("ops"), OpsArr);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleClearFXLayers(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString ThemePath;
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+	if (!IsValid(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	Body->SetStringField(TEXT("op"), TEXT("clear_fx_layers"));
+	FUIForgePendingBatchOp Op;
+	FString ValErr;
+	if (!ValidateAndBuildOp(Theme, Body, Op, ValErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
+		return true;
+	}
+
+	if (IsDryRunRequested(Request, Body))
+	{
+		StageSinglePendingOp(Theme->GetPathName(), TEXT("UI Forge MCP: Clear FX Layers"), Op);
+		TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+		Resp->SetBoolField(TEXT("ok"), true);
+		Resp->SetBoolField(TEXT("dry_run"), true);
+		Resp->SetStringField(TEXT("batch_id"), PendingBatchId);
+		Resp->SetStringField(TEXT("summary"), Op.Summary);
+		SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+		return true;
+	}
+
+	bool bApplied = false;
+	{
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPClearFXLayers", "UI Forge MCP: Clear FX Layers"));
+		Theme->Modify();
+		if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+		{
+			Backup.Restore(Theme);
+			Transaction.Cancel();
+		}
+		else
+		{
+			Theme->MarkPackageDirty();
+			bApplied = true;
+		}
+	}
+	if (!bApplied)
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
+		return true;
+	}
+
+	Theme->OnThemeChanged.Broadcast(Theme);
+	AppendLog(TEXT("/uiforge/v1/clear_fx_layers"), TEXT("200"), Op.Summary);
+	OnBridgeStateChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("theme_path"), Theme->GetPathName());
+	Resp->SetStringField(TEXT("element_name"), Op.ElementName);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleApplyOverlayPreset(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString ThemePath;
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+	if (!IsValid(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	Body->SetStringField(TEXT("op"), TEXT("apply_overlay_preset"));
+	FUIForgePendingBatchOp Op;
+	FString ValErr;
+	if (!ValidateAndBuildOp(Theme, Body, Op, ValErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
+		return true;
+	}
+
+	if (IsDryRunRequested(Request, Body))
+	{
+		StageSinglePendingOp(Theme->GetPathName(), TEXT("UI Forge MCP: Apply Overlay Preset"), Op);
+		TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+		Resp->SetBoolField(TEXT("ok"), true);
+		Resp->SetBoolField(TEXT("dry_run"), true);
+		Resp->SetStringField(TEXT("batch_id"), PendingBatchId);
+		Resp->SetStringField(TEXT("summary"), Op.Summary);
+		SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+		return true;
+	}
+
+	bool bApplied = false;
+	{
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPApplyOverlayPreset", "UI Forge MCP: Apply Overlay Preset"));
+		Theme->Modify();
+		if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+		{
+			Backup.Restore(Theme);
+			Transaction.Cancel();
+		}
+		else
+		{
+			Theme->MarkPackageDirty();
+			bApplied = true;
+		}
+	}
+	if (!bApplied)
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
+		return true;
+	}
+
+	Theme->OnThemeChanged.Broadcast(Theme);
+	AppendLog(TEXT("/uiforge/v1/apply_overlay_preset"), TEXT("200"), Op.Summary);
+	OnBridgeStateChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("theme_path"), Theme->GetPathName());
+	Resp->SetStringField(TEXT("element_name"), Op.ElementName);
+	if (const FUIForgeElementStyle* Updated = Theme->FindElementStyle(FName(*Op.ElementName)))
+	{
+		Resp->SetObjectField(TEXT("style"), UIForgeMCPPrivate::ElementStyleToJson(*Updated));
+	}
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleApplyCustomMotionPreset(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString ThemePath;
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+	if (!IsValid(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	Body->SetStringField(TEXT("op"), TEXT("apply_custom_motion_preset"));
+	FUIForgePendingBatchOp Op;
+	FString ValErr;
+	if (!ValidateAndBuildOp(Theme, Body, Op, ValErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
+		return true;
+	}
+
+	if (IsDryRunRequested(Request, Body))
+	{
+		StageSinglePendingOp(Theme->GetPathName(), TEXT("UI Forge MCP: Apply Custom Motion Preset"), Op);
+		TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+		Resp->SetBoolField(TEXT("ok"), true);
+		Resp->SetBoolField(TEXT("dry_run"), true);
+		Resp->SetStringField(TEXT("batch_id"), PendingBatchId);
+		Resp->SetStringField(TEXT("summary"), Op.Summary);
+		SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+		return true;
+	}
+
+	bool bApplied = false;
+	{
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPApplyCustomMotionPreset", "UI Forge MCP: Apply Custom Motion Preset"));
+		Theme->Modify();
+		if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+		{
+			Backup.Restore(Theme);
+			Transaction.Cancel();
+		}
+		else
+		{
+			Theme->MarkPackageDirty();
+			bApplied = true;
+		}
+	}
+	if (!bApplied)
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
+		return true;
+	}
+
+	Theme->OnThemeChanged.Broadcast(Theme);
+	AppendLog(TEXT("/uiforge/v1/apply_custom_motion_preset"), TEXT("200"), Op.Summary);
+	OnBridgeStateChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("theme_path"), Theme->GetPathName());
+	Resp->SetStringField(TEXT("element_name"), Op.ElementName);
+	if (const FUIForgeElementStyle* Updated = Theme->FindElementStyle(FName(*Op.ElementName)))
+	{
+		Resp->SetObjectField(TEXT("style"), UIForgeMCPPrivate::ElementStyleToJson(*Updated));
+	}
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleRemoveElementStyle(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString ThemePath;
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+	if (!IsValid(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	Body->SetStringField(TEXT("op"), TEXT("remove_element_style"));
+	FUIForgePendingBatchOp Op;
+	FString ValErr;
+	if (!ValidateAndBuildOp(Theme, Body, Op, ValErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
+		return true;
+	}
+
+	if (IsDryRunRequested(Request, Body))
+	{
+		StageSinglePendingOp(Theme->GetPathName(), TEXT("UI Forge MCP: Remove Element Style"), Op);
+		TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+		Resp->SetBoolField(TEXT("ok"), true);
+		Resp->SetBoolField(TEXT("dry_run"), true);
+		Resp->SetStringField(TEXT("batch_id"), PendingBatchId);
+		Resp->SetStringField(TEXT("summary"), Op.Summary);
+		SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+		return true;
+	}
+
+	bool bApplied = false;
+	{
+		UIForgeMCPPrivate::FThemeBackup Backup;
+		Backup.Capture(Theme);
+		FScopedTransaction Transaction(NSLOCTEXT("UIForgeStudio", "MCPRemoveElementStyle", "UI Forge MCP: Remove Element Style"));
+		Theme->Modify();
+		if (!ApplyValidatedOpToTheme(Theme, Op, ValErr))
+		{
+			Backup.Restore(Theme);
+			Transaction.Cancel();
+		}
+		else
+		{
+			Theme->MarkPackageDirty();
+			bApplied = true;
+		}
+	}
+	if (!bApplied)
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ValErr);
+		return true;
+	}
+
+	Theme->OnThemeChanged.Broadcast(Theme);
+	AppendLog(TEXT("/uiforge/v1/remove_element_style"), TEXT("200"), Op.Summary);
+	OnBridgeStateChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("theme_path"), Theme->GetPathName());
+	Resp->SetStringField(TEXT("element_name"), Op.ElementName);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleDeleteMotionPreset(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString PresetId;
+	if (!Body->TryGetStringField(TEXT("preset_id"), PresetId) || !UIForgeMCPPrivate::IsValidIdentifierName(PresetId))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'preset_id'."));
+		return true;
+	}
+
+	FString DelErr;
+	if (!FUIForgePresetCatalog::DeleteCustomMotionPreset(FName(*PresetId), DelErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, DelErr.IsEmpty() ? TEXT("Motion preset not found.") : DelErr);
+		return true;
+	}
+
+	AppendLog(TEXT("/uiforge/v1/presets/motion/delete"), TEXT("200"), PresetId);
+	OnBridgeStateChanged.Broadcast();
+	OnCustomMotionPresetsChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("deleted_preset_id"), PresetId);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleDeleteOverlayPreset(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString PresetId;
+	if (!Body->TryGetStringField(TEXT("preset_id"), PresetId) || !UIForgeMCPPrivate::IsValidIdentifierName(PresetId))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'preset_id'."));
+		return true;
+	}
+
+	FString DelErr;
+	if (!FUIForgePresetCatalog::DeleteCustomOverlayPreset(FName(*PresetId), DelErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, DelErr.IsEmpty() ? TEXT("Overlay preset not found.") : DelErr);
+		return true;
+	}
+
+	AppendLog(TEXT("/uiforge/v1/presets/overlay/delete"), TEXT("200"), PresetId);
+	OnBridgeStateChanged.Broadcast();
+	OnCustomOverlayPresetsChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("deleted_preset_id"), PresetId);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleCreateProject(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString ProjectName;
+	if (!Body->TryGetStringField(TEXT("project_name"), ProjectName) || ProjectName.TrimStartAndEnd().IsEmpty())
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'project_name'."));
+		return true;
+	}
+
+	FString RootPath;
+	FString Err;
+	if (!FUIForgePresetCatalog::CreateUIProject(ProjectName, RootPath, Err))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, Err.IsEmpty() ? TEXT("Failed to create UI project.") : Err);
+		return true;
+	}
+
+	AppendLog(TEXT("/uiforge/v1/projects/create"), TEXT("200"), RootPath);
+	OnBridgeStateChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("project_name"), ProjectName);
+	Resp->SetStringField(TEXT("root_path"), RootPath);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleDuplicateProjectVariant(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString SourcePath;
+	FString VariantName;
+	if (!Body->TryGetStringField(TEXT("source_project_path"), SourcePath) || !SourcePath.StartsWith(TEXT("/Game/")))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'source_project_path'. Must start with /Game/."));
+		return true;
+	}
+	if (!Body->TryGetStringField(TEXT("variant_name"), VariantName) || VariantName.TrimStartAndEnd().IsEmpty())
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'variant_name'."));
+		return true;
+	}
+
+	int32 CopiedCount = 0;
+	FString VariantFolder;
+	FString Err;
+	if (!FUIForgePresetCatalog::DuplicateProjectAsVariant(SourcePath, VariantName, CopiedCount, VariantFolder, Err))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, Err.IsEmpty() ? TEXT("Failed to duplicate project variant.") : Err);
+		return true;
+	}
+
+	AppendLog(TEXT("/uiforge/v1/projects/duplicate_variant"), TEXT("200"),
+		FString::Printf(TEXT("%s (%d asset(s))"), *VariantFolder, CopiedCount));
+	OnBridgeStateChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("source_project_path"), SourcePath);
+	Resp->SetStringField(TEXT("variant_name"), VariantName);
+	Resp->SetStringField(TEXT("variant_folder"), VariantFolder);
+	Resp->SetNumberField(TEXT("copied_count"), CopiedCount);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleAuditChecklist(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath) || !IsSafeContentAssetPath(WidgetPath))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'widget_path'."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = nullptr;
+	FString ThemePath;
+	if (Body->TryGetStringField(TEXT("theme_path"), ThemePath) && !ThemePath.IsEmpty())
+	{
+		if (!IsSafeContentAssetPath(ThemePath))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'theme_path'."));
+			return true;
+		}
+		Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+		if (!IsValid(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+			return true;
+		}
+	}
+
+	const FUIForgeProChecklistReport Report = FUIForgeProChecklistAnalyzer::Analyze(WidgetBP, WidgetBP->WidgetTree, Theme);
+
+	TArray<TSharedPtr<FJsonValue>> ItemsArr;
+	for (const FUIForgeChecklistItem& Item : Report.Items)
+	{
+		TSharedPtr<FJsonObject> IObj = MakeShared<FJsonObject>();
+		IObj->SetBoolField(TEXT("passed"), Item.bPassed);
+		IObj->SetStringField(TEXT("title"), Item.Title);
+		IObj->SetStringField(TEXT("detail"), Item.Detail);
+		TArray<TSharedPtr<FJsonValue>> OffArr;
+		for (const FName& N : Item.OffendingElements) { OffArr.Add(MakeShared<FJsonValueString>(N.ToString())); }
+		IObj->SetArrayField(TEXT("offending_elements"), OffArr);
+		ItemsArr.Add(MakeShared<FJsonValueObject>(IObj));
+	}
+
+	AppendLog(TEXT("/uiforge/v1/audit/checklist"), TEXT("200"),
+		FString::Printf(TEXT("%s (%d/%d passed)"), *WidgetBP->GetName(), Report.PassCount, Report.TotalChecks));
+	OnBridgeStateChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("widget_path"), WidgetBP->GetPathName());
+	if (IsValid(Theme)) { Resp->SetStringField(TEXT("theme_path"), Theme->GetPathName()); }
+	Resp->SetNumberField(TEXT("pass_count"), Report.PassCount);
+	Resp->SetNumberField(TEXT("total_checks"), Report.TotalChecks);
+	Resp->SetArrayField(TEXT("items"), ItemsArr);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleAuditContrast(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString ThemePath;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsSafeContentAssetPath(ThemePath))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'theme_path'."));
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+	if (!IsValid(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+
+	UWidgetTree* LiveTree = nullptr;
+	FString WidgetPath;
+	if (Body->TryGetStringField(TEXT("widget_path"), WidgetPath) && !WidgetPath.IsEmpty())
+	{
+		if (!IsSafeContentAssetPath(WidgetPath))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'widget_path'."));
+			return true;
+		}
+		if (UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath)))
+		{
+			LiveTree = WidgetBP->WidgetTree;
+		}
+	}
+
+	TArray<FUIForgeContrastResult> Results;
+	int32 LowCount = 0;
+	FUIForgeContrastAnalyzer::AnalyzeAllTextElements(Theme, LiveTree, Results, LowCount);
+
+	TArray<TSharedPtr<FJsonValue>> ResArr;
+	for (const FUIForgeContrastResult& R : Results)
+	{
+		TSharedPtr<FJsonObject> RObj = MakeShared<FJsonObject>();
+		RObj->SetStringField(TEXT("element_name"), R.ElementName.ToString());
+		RObj->SetObjectField(TEXT("text_color"), UIForgeMCPPrivate::ColorToJson(R.TextColor));
+		RObj->SetObjectField(TEXT("estimated_bg_color"), UIForgeMCPPrivate::ColorToJson(R.EstimatedBgColor));
+		RObj->SetNumberField(TEXT("font_size"), R.FontSize);
+		RObj->SetNumberField(TEXT("contrast_ratio"), R.ContrastRatio);
+		RObj->SetNumberField(TEXT("required_ratio"), R.RequiredRatio);
+		RObj->SetBoolField(TEXT("has_outline"), R.bHasOutline);
+		RObj->SetBoolField(TEXT("has_fx_glow_bump"), R.bHasFXGlowBump);
+		RObj->SetBoolField(TEXT("is_low_contrast"), R.bIsLowContrast);
+		RObj->SetStringField(TEXT("summary"), R.Summary);
+		ResArr.Add(MakeShared<FJsonValueObject>(RObj));
+	}
+
+	AppendLog(TEXT("/uiforge/v1/audit/contrast"), TEXT("200"),
+		FString::Printf(TEXT("%s (%d elements, %d low)"), *Theme->GetName(), Results.Num(), LowCount));
+	OnBridgeStateChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("theme_path"), Theme->GetPathName());
+	Resp->SetNumberField(TEXT("count"), Results.Num());
+	Resp->SetNumberField(TEXT("low_contrast_count"), LowCount);
+	Resp->SetArrayField(TEXT("results"), ResArr);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleAuditAutoFixContrast(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString ThemePath;
+	FString MutableErr;
+	if (!Body->TryGetStringField(TEXT("theme_path"), ThemePath) || !IsAllowedMutableThemePath(Body, ThemePath, MutableErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, MutableErr.IsEmpty() ? TEXT("Invalid or missing 'theme_path'.") : MutableErr);
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+	if (!IsValid(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+		return true;
+	}
+	if (!ThemePath.StartsWith(TEXT("/UIForgeStudio/")) && !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	UWidgetTree* LiveTree = nullptr;
+	FString WidgetPath;
+	if (Body->TryGetStringField(TEXT("widget_path"), WidgetPath) && !WidgetPath.IsEmpty())
+	{
+		if (!IsSafeContentAssetPath(WidgetPath))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'widget_path'."));
+			return true;
+		}
+		if (UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath)))
+		{
+			LiveTree = WidgetBP->WidgetTree;
+		}
+	}
+
+	FString TargetElemStr;
+	const bool bHasTarget = Body->TryGetStringField(TEXT("element_name"), TargetElemStr) && !TargetElemStr.IsEmpty();
+	if (bHasTarget && !UIForgeMCPPrivate::IsValidIdentifierName(TargetElemStr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'element_name'."));
+		return true;
+	}
+
+	TArray<FUIForgeContrastResult> Results;
+	int32 LowCount = 0;
+	FUIForgeContrastAnalyzer::AnalyzeAllTextElements(Theme, LiveTree, Results, LowCount);
+
+	TArray<FName> FixedNames;
+	{
+		FScopedTransaction Tx(NSLOCTEXT("UIForgeStudio", "MCPAutoFixContrast", "UI Forge MCP: Auto-Fix Text Contrast"));
+		Theme->Modify();
+		for (const FUIForgeContrastResult& R : Results)
+		{
+			if (bHasTarget && !R.ElementName.ToString().Equals(TargetElemStr, ESearchCase::CaseSensitive))
+			{
+				continue;
+			}
+			if (!R.bIsLowContrast && !bHasTarget)
+			{
+				continue;
+			}
+			if (FUIForgeContrastAnalyzer::ApplyAutoOutlineFix(Theme, R.ElementName, R, /*bBroadcast=*/false))
+			{
+				FixedNames.Add(R.ElementName);
+			}
+		}
+
+		if (FixedNames.Num() > 0)
+		{
+			Theme->MarkPackageDirty();
+		}
+		else
+		{
+			Tx.Cancel();
+		}
+	}
+
+	if (FixedNames.Num() > 0)
+	{
+		Theme->OnThemeChanged.Broadcast(Theme);
+	}
+
+	AppendLog(TEXT("/uiforge/v1/audit/auto_fix_contrast"), TEXT("200"),
+		FString::Printf(TEXT("%s (fixed %d element(s))"), *Theme->GetName(), FixedNames.Num()));
+	OnBridgeStateChanged.Broadcast();
+
+	TArray<TSharedPtr<FJsonValue>> FixedArr;
+	for (const FName& N : FixedNames) { FixedArr.Add(MakeShared<FJsonValueString>(N.ToString())); }
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("theme_path"), Theme->GetPathName());
+	Resp->SetNumberField(TEXT("fixed_count"), FixedNames.Num());
+	Resp->SetArrayField(TEXT("fixed_elements"), FixedArr);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleAuditBinding(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath) || !IsSafeContentAssetPath(WidgetPath))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'widget_path'."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = nullptr;
+	FString ThemePath;
+	if (Body->TryGetStringField(TEXT("theme_path"), ThemePath) && !ThemePath.IsEmpty())
+	{
+		if (!IsSafeContentAssetPath(ThemePath))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'theme_path'."));
+			return true;
+		}
+		Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+		if (!IsValid(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+			return true;
+		}
+	}
+
+	const FUIForgeBindingReport Report = FUIForgeBindingAnalyzer::Analyze(WidgetBP, WidgetBP->WidgetTree, Theme);
+	const TCHAR* StatusStr = TEXT("Unbound");
+	if (Report.Status == EUIForgeBindingStatus::Bound) { StatusStr = TEXT("Bound"); }
+	else if (Report.Status == EUIForgeBindingStatus::Partial) { StatusStr = TEXT("Partial"); }
+
+	TArray<TSharedPtr<FJsonValue>> UnmappedArr;
+	for (const FName& N : Report.UnmappedWidgetNames) { UnmappedArr.Add(MakeShared<FJsonValueString>(N.ToString())); }
+
+	AppendLog(TEXT("/uiforge/v1/audit/binding"), TEXT("200"),
+		FString::Printf(TEXT("%s (%s %d/%d)"), *WidgetBP->GetName(), StatusStr, Report.MappedCount, Report.TotalLeafCount));
+	OnBridgeStateChanged.Broadcast();
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("widget_path"), WidgetBP->GetPathName());
+	if (IsValid(Theme)) { Resp->SetStringField(TEXT("theme_path"), Theme->GetPathName()); }
+	Resp->SetStringField(TEXT("status"), StatusStr);
+	Resp->SetBoolField(TEXT("has_controller_reference"), Report.bHasControllerReference);
+	Resp->SetNumberField(TEXT("mapped_count"), Report.MappedCount);
+	Resp->SetNumberField(TEXT("total_leaf_count"), Report.TotalLeafCount);
+	Resp->SetArrayField(TEXT("unmapped_widget_names"), UnmappedArr);
+	Resp->SetStringField(TEXT("summary"), Report.SummaryText);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleWrapSafeZone(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath)
+		|| !IsSafeContentAssetPath(WidgetPath)
+		|| !WidgetPath.StartsWith(TEXT("/Game/")))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Invalid or read-only 'widget_path'. Only mutable /Game/... Widget Blueprints can be modified."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Target WidgetBlueprint must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	FString Msg;
+	if (!FUIForgeProChecklistAnalyzer::WrapWidgetBlueprintRootInSafeZone(WidgetBP, Msg))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, Msg);
+		return true;
+	}
+
+	AppendLog(TEXT("/uiforge/v1/wrap_safe_zone"), TEXT("200"), Msg);
+	OnBridgeStateChanged.Broadcast();
+	OnWidgetTreeMutated.Broadcast(WidgetBP);
+
+	TSharedPtr<FJsonObject> Resp = MakeShared<FJsonObject>();
+	Resp->SetBoolField(TEXT("ok"), true);
+	Resp->SetStringField(TEXT("widget_path"), WidgetBP->GetPathName());
+	Resp->SetStringField(TEXT("message"), Msg);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleInspectWidgetTree(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath) || !IsSafeContentAssetPath(WidgetPath))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'widget_path'."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> TreeJson;
+	FString Err;
+	if (!FUIForgeWidgetTreeHelper::InspectWidgetTree(WidgetBP, TreeJson, Err) || !TreeJson.IsValid())
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::ServerError, Err.IsEmpty() ? TEXT("Failed to inspect WidgetTree.") : Err);
+		return true;
+	}
+
+	AppendLog(TEXT("/uiforge/v1/inspect_widget_tree"), TEXT("200"), WidgetBP->GetName());
+	OnBridgeStateChanged.Broadcast();
+
+	TreeJson->SetBoolField(TEXT("ok"), true);
+	TreeJson->SetStringField(TEXT("widget_path"), WidgetBP->GetPathName());
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, TreeJson);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleAddWidget(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath)
+		|| !IsSafeContentAssetPath(WidgetPath)
+		|| !WidgetPath.StartsWith(TEXT("/Game/")))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Invalid or read-only 'widget_path'. Only mutable /Game/... Widget Blueprints can be modified."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound,
+			FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Target WidgetBlueprint must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	FString WidgetTypeStr;
+	EUIForgeWidgetKind Kind = EUIForgeWidgetKind::Panel;
+	if (!Body->TryGetStringField(TEXT("widget_type"), WidgetTypeStr)
+		|| !FUIForgeWidgetTreeHelper::ParseWidgetKind(WidgetTypeStr, Kind))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Invalid or missing 'widget_type'. Supported: Panel, Button, Text, Image, Bar, Overlay, HorizontalBox, VerticalBox, SizeBox, ScrollBox, Slider, CheckBox, TextInput."));
+		return true;
+	}
+
+	FUIForgeWidgetSlotSpec Spec;
+	FString SpecErr;
+	if (!UIForgeMCPCRUDPrivate::ParseSlotSpecFromJson(Body, Spec, SpecErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, SpecErr);
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = nullptr;
+	FString ThemePath;
+	if (Body->TryGetStringField(TEXT("theme_path"), ThemePath) && !ThemePath.IsEmpty())
+	{
+		if (!IsSafeContentAssetPath(ThemePath) || !ThemePath.StartsWith(TEXT("/Game/")))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+				TEXT("Invalid or read-only 'theme_path'. Only mutable /Game/... theme assets can be modified."));
+			return true;
+		}
+		Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+		if (!IsValid(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+			return true;
+		}
+		if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+				TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+			return true;
+		}
+	}
+
+	FName GroupName = FUIForgeWidgetTreeHelper::GetDefaultSemanticGroup(Kind);
+	FString CustomGroupStr;
+	if (Body->TryGetStringField(TEXT("group_name"), CustomGroupStr) && !CustomGroupStr.IsEmpty())
+	{
+		if (!UIForgeMCPPrivate::IsValidGroupName(CustomGroupStr))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid 'group_name'."));
+			return true;
+		}
+		GroupName = FName(*CustomGroupStr);
+	}
+
+	FString RequestedName;
+	Body->TryGetStringField(TEXT("name"), RequestedName);
+
+	// Pre-validate optional 'style' block before mutating the WidgetBlueprint.
+	bool bHasStyleToApply = false;
+	TSharedPtr<FJsonObject> StyleObj;
+	if (Body->HasField(TEXT("style")))
+	{
+		const TSharedPtr<FJsonValue> StyleField = Body->TryGetField(TEXT("style"));
+		if (StyleField.IsValid() && StyleField->Type != EJson::Null)
+		{
+			if (StyleField->Type != EJson::Object)
+			{
+				SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Field 'style' must be a JSON object."));
+				return true;
+			}
+			if (!IsValid(Theme))
+			{
+				SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("'style' requires 'theme_path'."));
+				return true;
+			}
+			StyleObj = StyleField->AsObject();
+			TSharedPtr<FJsonObject> SynthOp = MakeShared<FJsonObject>();
+			SynthOp->SetStringField(TEXT("op"), TEXT("set_element_style"));
+			SynthOp->SetStringField(TEXT("group_name"), GroupName.ToString());
+			SynthOp->SetStringField(TEXT("element_name"), RequestedName.IsEmpty() ? TEXT("__StyleValidationTmp") : RequestedName);
+			SynthOp->SetObjectField(TEXT("style"), StyleObj);
+			FUIForgePendingBatchOp DummyOp;
+			FString StyleValErr;
+			if (!ValidateAndBuildOp(Theme, SynthOp, DummyOp, StyleValErr))
+			{
+				SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, StyleValErr);
+				return true;
+			}
+			bHasStyleToApply = true;
+		}
+	}
+
+	const FUIForgeWidgetCRUDResult Res = FUIForgeWidgetTreeHelper::AddWidget(WidgetBP, Theme, GroupName, Kind, RequestedName, Spec);
+	if (!Res.bOk)
+	{
+		SendJsonError(OnComplete, UIForgeMCPCRUDPrivate::HttpStatusFromHint(Res.HttpStatusHint), Res.Error);
+		return true;
+	}
+
+	FString StyleApplyErr;
+	bool bStyleOk = true;
+	if (bHasStyleToApply && IsValid(Theme) && StyleObj.IsValid())
+	{
+		TSharedPtr<FJsonObject> StyleOpJson = MakeShared<FJsonObject>();
+		StyleOpJson->SetStringField(TEXT("op"), TEXT("set_element_style"));
+		StyleOpJson->SetStringField(TEXT("group_name"), GroupName.ToString());
+		StyleOpJson->SetStringField(TEXT("element_name"), Res.ElementName.ToString());
+		StyleOpJson->SetObjectField(TEXT("style"), StyleObj);
+		FUIForgePendingBatchOp StyleOp;
+		if (!ValidateAndBuildOp(Theme, StyleOpJson, StyleOp, StyleApplyErr))
+		{
+			bStyleOk = false;
+		}
+		else
+		{
+			UIForgeMCPPrivate::FThemeBackup Backup;
+			Backup.Capture(Theme);
+			{
+				FScopedTransaction StyleTx(NSLOCTEXT("UIForgeStudio", "MCPAddWidgetStyle", "UI Forge MCP: Apply Added Widget Style"));
+				Theme->Modify();
+				if (!ApplyValidatedOpToTheme(Theme, StyleOp, StyleApplyErr))
+				{
+					Backup.Restore(Theme);
+					StyleTx.Cancel();
+					bStyleOk = false;
+				}
+				else
+				{
+					Theme->MarkPackageDirty();
+				}
+			}
+		}
+
+		if (!bStyleOk)
+		{
+			FUIForgeWidgetTreeHelper::RemoveWidget(WidgetBP, IsValid(Theme) ? Theme : nullptr, Res.ElementName);
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, StyleApplyErr);
+			return true;
+		}
+	}
+
+	if (IsValid(Theme))
+	{
+		Theme->OnThemeChanged.Broadcast(Theme);
+	}
+
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
+	AppendLog(TEXT("/uiforge/v1/add_widget"), TEXT("200"),
+		FString::Printf(TEXT("Added %s (%s) to %s"), *Res.ElementName.ToString(), FUIForgeWidgetTreeHelper::WidgetKindToString(Kind), *WidgetBP->GetName()));
+	OnBridgeStateChanged.Broadcast();
+	OnWidgetTreeMutated.Broadcast(WidgetBP);
+
+	TSharedPtr<FJsonObject> Resp = UIForgeMCPCRUDPrivate::BuildCRUDResponse(WidgetBP, Res);
+	Resp->SetStringField(TEXT("widget_type"), FUIForgeWidgetTreeHelper::WidgetKindToString(Kind));
+	Resp->SetBoolField(TEXT("theme_seeded"), IsValid(Theme));
+	if (IsValid(Theme))
+	{
+		Resp->SetStringField(TEXT("theme_path"), Theme->GetPathName());
+		Resp->SetStringField(TEXT("group_name"), GroupName.ToString());
+	}
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleRemoveWidget(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath)
+		|| !IsSafeContentAssetPath(WidgetPath)
+		|| !WidgetPath.StartsWith(TEXT("/Game/")))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Invalid or read-only 'widget_path'. Only mutable /Game/... Widget Blueprints can be modified."));
+		return true;
+	}
+
+	FString ElemStr;
+	if (!Body->TryGetStringField(TEXT("element_name"), ElemStr) || !UIForgeMCPPrivate::IsValidIdentifierName(ElemStr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'element_name'."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound,
+			FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Target WidgetBlueprint must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = nullptr;
+	FString ThemePath;
+	if (Body->TryGetStringField(TEXT("theme_path"), ThemePath) && !ThemePath.IsEmpty())
+	{
+		if (!IsSafeContentAssetPath(ThemePath) || !ThemePath.StartsWith(TEXT("/Game/")))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+				TEXT("Invalid or read-only 'theme_path'. Only mutable /Game/... theme assets can be modified."));
+			return true;
+		}
+		Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+		if (!IsValid(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+			return true;
+		}
+		if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+				TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+			return true;
+		}
+	}
+
+	const FUIForgeWidgetCRUDResult Res = FUIForgeWidgetTreeHelper::RemoveWidget(WidgetBP, Theme, FName(*ElemStr));
+	if (!Res.bOk)
+	{
+		SendJsonError(OnComplete, UIForgeMCPCRUDPrivate::HttpStatusFromHint(Res.HttpStatusHint), Res.Error);
+		return true;
+	}
+
+	if (IsValid(Theme))
+	{
+		Theme->OnThemeChanged.Broadcast(Theme);
+	}
+
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
+	AppendLog(TEXT("/uiforge/v1/remove_widget"), TEXT("200"),
+		FString::Printf(TEXT("Removed %s (%d widget(s)) from %s"), *ElemStr, Res.RemovedNames.Num(), *WidgetBP->GetName()));
+	OnBridgeStateChanged.Broadcast();
+	OnWidgetTreeMutated.Broadcast(WidgetBP);
+
+	TSharedPtr<FJsonObject> Resp = UIForgeMCPCRUDPrivate::BuildCRUDResponse(WidgetBP, Res);
+	Resp->SetBoolField(TEXT("theme_cleaned"), IsValid(Theme));
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleDuplicateWidget(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath)
+		|| !IsSafeContentAssetPath(WidgetPath)
+		|| !WidgetPath.StartsWith(TEXT("/Game/")))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Invalid or read-only 'widget_path'. Only mutable /Game/... Widget Blueprints can be modified."));
+		return true;
+	}
+
+	FString ElemStr;
+	if (!Body->TryGetStringField(TEXT("element_name"), ElemStr) || !UIForgeMCPPrivate::IsValidIdentifierName(ElemStr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'element_name'."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Target WidgetBlueprint must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = nullptr;
+	FString ThemePath;
+	if (Body->TryGetStringField(TEXT("theme_path"), ThemePath) && !ThemePath.IsEmpty())
+	{
+		if (!IsSafeContentAssetPath(ThemePath) || !ThemePath.StartsWith(TEXT("/Game/")))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+				TEXT("Invalid or read-only 'theme_path'. Only mutable /Game/... theme assets can be modified."));
+			return true;
+		}
+		Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+		if (!IsValid(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+			return true;
+		}
+		if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+				TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+			return true;
+		}
+	}
+
+	FString NewName;
+	Body->TryGetStringField(TEXT("new_name"), NewName);
+
+	float OffsetX = 24.0f;
+	float OffsetY = 24.0f;
+	bool bPresent = false;
+	float Tmp = 0.0f;
+	FString RangeErr;
+	if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(Body, TEXT("offset_x"), -4000.0f, 4000.0f, bPresent, Tmp, RangeErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, RangeErr);
+		return true;
+	}
+	if (bPresent) { OffsetX = Tmp; }
+	if (!UIForgeMCPPrivate::TryGetFiniteNumberStrict(Body, TEXT("offset_y"), -4000.0f, 4000.0f, bPresent, Tmp, RangeErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, RangeErr);
+		return true;
+	}
+	if (bPresent) { OffsetY = Tmp; }
+
+	bool bCopyThemeStyle = true;
+	Body->TryGetBoolField(TEXT("copy_theme_style"), bCopyThemeStyle);
+
+	const FUIForgeWidgetCRUDResult Res = FUIForgeWidgetTreeHelper::DuplicateWidget(
+		WidgetBP, Theme, FName(*ElemStr), NewName, OffsetX, OffsetY, bCopyThemeStyle);
+	if (!Res.bOk)
+	{
+		SendJsonError(OnComplete, UIForgeMCPCRUDPrivate::HttpStatusFromHint(Res.HttpStatusHint), Res.Error);
+		return true;
+	}
+
+	if (IsValid(Theme) && bCopyThemeStyle)
+	{
+		Theme->OnThemeChanged.Broadcast(Theme);
+	}
+
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
+	AppendLog(TEXT("/uiforge/v1/duplicate_widget"), TEXT("200"),
+		FString::Printf(TEXT("Duplicated %s -> %s in %s"), *ElemStr, *Res.ElementName.ToString(), *WidgetBP->GetName()));
+	OnBridgeStateChanged.Broadcast();
+	OnWidgetTreeMutated.Broadcast(WidgetBP);
+
+	TSharedPtr<FJsonObject> Resp = UIForgeMCPCRUDPrivate::BuildCRUDResponse(WidgetBP, Res);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleRenameWidget(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath)
+		|| !IsSafeContentAssetPath(WidgetPath)
+		|| !WidgetPath.StartsWith(TEXT("/Game/")))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Invalid or read-only 'widget_path'. Only mutable /Game/... Widget Blueprints can be modified."));
+		return true;
+	}
+
+	FString ElemStr;
+	FString NewName;
+	if (!Body->TryGetStringField(TEXT("element_name"), ElemStr) || !UIForgeMCPPrivate::IsValidIdentifierName(ElemStr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'element_name'."));
+		return true;
+	}
+	if (!Body->TryGetStringField(TEXT("new_name"), NewName) || NewName.IsEmpty())
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'new_name'."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Target WidgetBlueprint must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	UUIForgeThemeDataAsset* Theme = nullptr;
+	FString ThemePath;
+	if (Body->TryGetStringField(TEXT("theme_path"), ThemePath) && !ThemePath.IsEmpty())
+	{
+		if (!IsSafeContentAssetPath(ThemePath) || !ThemePath.StartsWith(TEXT("/Game/")))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+				TEXT("Invalid or read-only 'theme_path'. Only mutable /Game/... theme assets can be modified."));
+			return true;
+		}
+		Theme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *NormalizeObjectPath(ThemePath));
+		if (!IsValid(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("Theme asset not found: %s"), *ThemePath));
+			return true;
+		}
+		if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+		{
+			SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+				TEXT("Target theme asset must belong to a mutable non-transient /Game/ package."));
+			return true;
+		}
+	}
+
+	const FUIForgeWidgetCRUDResult Res = FUIForgeWidgetTreeHelper::RenameWidget(WidgetBP, Theme, FName(*ElemStr), NewName);
+	if (!Res.bOk)
+	{
+		SendJsonError(OnComplete, UIForgeMCPCRUDPrivate::HttpStatusFromHint(Res.HttpStatusHint), Res.Error);
+		return true;
+	}
+
+	if (IsValid(Theme))
+	{
+		Theme->OnThemeChanged.Broadcast(Theme);
+	}
+
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
+	AppendLog(TEXT("/uiforge/v1/rename_widget"), TEXT("200"),
+		FString::Printf(TEXT("Renamed %s -> %s in %s"), *ElemStr, *Res.ElementName.ToString(), *WidgetBP->GetName()));
+	OnBridgeStateChanged.Broadcast();
+	OnWidgetTreeMutated.Broadcast(WidgetBP);
+
+	TSharedPtr<FJsonObject> Resp = UIForgeMCPCRUDPrivate::BuildCRUDResponse(WidgetBP, Res);
+	Resp->SetStringField(TEXT("old_name"), ElemStr);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleReparentWidget(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath)
+		|| !IsSafeContentAssetPath(WidgetPath)
+		|| !WidgetPath.StartsWith(TEXT("/Game/")))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Invalid or read-only 'widget_path'. Only mutable /Game/... Widget Blueprints can be modified."));
+		return true;
+	}
+
+	FString ElemStr;
+	FString NewParentStr;
+	if (!Body->TryGetStringField(TEXT("element_name"), ElemStr) || !UIForgeMCPPrivate::IsValidIdentifierName(ElemStr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'element_name'."));
+		return true;
+	}
+	if (!Body->TryGetStringField(TEXT("new_parent_name"), NewParentStr) || !UIForgeMCPPrivate::IsValidIdentifierName(NewParentStr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, TEXT("Invalid or missing 'new_parent_name'."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Target WidgetBlueprint must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	FUIForgeWidgetSlotSpec Spec;
+	FString SpecErr;
+	if (!UIForgeMCPCRUDPrivate::ParseSlotSpecFromJson(Body, Spec, SpecErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, SpecErr);
+		return true;
+	}
+
+	const bool bHasSlotOverrides = Spec.AnchorPreset.IsSet() || Spec.bStretchFill
+		|| Spec.PosX.IsSet() || Spec.PosY.IsSet() || Spec.Width.IsSet() || Spec.Height.IsSet()
+		|| Spec.ZOrder.IsSet() || Spec.Padding.IsSet() || Spec.bVisible.IsSet() || Spec.bAutoSize.IsSet();
+
+	const FUIForgeWidgetCRUDResult Res = FUIForgeWidgetTreeHelper::ReparentWidget(
+		WidgetBP, FName(*ElemStr), FName(*NewParentStr), bHasSlotOverrides ? &Spec : nullptr);
+	if (!Res.bOk)
+	{
+		SendJsonError(OnComplete, UIForgeMCPCRUDPrivate::HttpStatusFromHint(Res.HttpStatusHint), Res.Error);
+		return true;
+	}
+
+	LastAgentPollTimeSeconds = FPlatformTime::Seconds();
+	AppendLog(TEXT("/uiforge/v1/reparent_widget"), TEXT("200"),
+		FString::Printf(TEXT("Reparented %s -> %s in %s"), *ElemStr, *NewParentStr, *WidgetBP->GetName()));
+	OnBridgeStateChanged.Broadcast();
+	OnWidgetTreeMutated.Broadcast(WidgetBP);
+
+	TSharedPtr<FJsonObject> Resp = UIForgeMCPCRUDPrivate::BuildCRUDResponse(WidgetBP, Res);
+	Resp->SetStringField(TEXT("new_parent_name"), NewParentStr);
+	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
+	return true;
+}
+
+bool UUIForgeMCPEditorSubsystem::HandleSaveWidget(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	if (!GuardLoopbackAndLog(Request, OnComplete))
+	{
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> Body;
+	FString ParseErr;
+	if (!ParseJsonBody(Request, Body, ParseErr))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest, ParseErr);
+		return true;
+	}
+
+	FString WidgetPath;
+	if (!Body->TryGetStringField(TEXT("widget_path"), WidgetPath)
+		|| !IsSafeContentAssetPath(WidgetPath)
+		|| !WidgetPath.StartsWith(TEXT("/Game/")))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Invalid or read-only 'widget_path'. Only mutable /Game/... Widget Blueprints can be saved."));
+		return true;
+	}
+
+	UWidgetBlueprint* WidgetBP = LoadObject<UWidgetBlueprint>(nullptr, *NormalizeObjectPath(WidgetPath));
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::NotFound, FString::Printf(TEXT("WidgetBlueprint or WidgetTree not found: %s"), *WidgetPath));
+		return true;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		SendJsonError(OnComplete, EHttpServerResponseCodes::BadRequest,
+			TEXT("Target WidgetBlueprint must belong to a mutable non-transient /Game/ package."));
+		return true;
+	}
+
+	const FUIForgeWidgetCRUDResult Res = FUIForgeWidgetTreeHelper::SaveWidgetBlueprint(WidgetBP);
+	if (!Res.bOk)
+	{
+		SendJsonError(OnComplete, UIForgeMCPCRUDPrivate::HttpStatusFromHint(Res.HttpStatusHint), Res.Error);
+		return true;
+	}
+
+	AppendLog(TEXT("/uiforge/v1/save_widget"), TEXT("200"), WidgetBP->GetName());
+	OnBridgeStateChanged.Broadcast();
+	OnWidgetTreeMutated.Broadcast(WidgetBP);
+
+	TSharedPtr<FJsonObject> Resp = UIForgeMCPCRUDPrivate::BuildCRUDResponse(WidgetBP, Res);
 	SendJsonResponse(OnComplete, EHttpServerResponseCodes::Ok, Resp);
 	return true;
 }

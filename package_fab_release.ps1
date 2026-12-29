@@ -6,10 +6,12 @@
 .DESCRIPTION
     Creates a temporary staging copy of UIForgeStudio (never modifying the source
     directory or original .uplugin), excludes build caches, Python bytecode, git
-    metadata, archives, this packager script, FAB_LISTING_GUIDE.md, and
-    Content/PBChallenge/, patches EngineVersion in the staged .uplugin,
-    optionally runs RunUAT BuildPlugin to verify compilation, and writes
-    UIForgeStudio_v2.9.0_UE<Major.Minor>.zip.
+    metadata, archives, this packager script, FAB_LISTING_GUIDE.md, Tools/,
+    Content/Materials/PB_Challenge/, Content/Textures/October2026/, and
+    Content/Textures/December2026/, patches EngineVersion in the staged .uplugin,
+    verifies no PunchBags, Tools, smoke-test, cache, or bytecode entries leak
+    into the zip, optionally runs RunUAT BuildPlugin (-TargetPlatforms=Win64)
+    to verify compilation, and writes UIForgeStudio_v2.9.0_UE<Major.Minor>.zip.
 
 .EXAMPLE
     .\package_fab_release.ps1 -EngineRoot "C:\Program Files\Epic Games\UE_5.5" -EngineVersion "5.5.0"
@@ -80,11 +82,14 @@ $ExcludedDirNames = @(
     ".vs",
     ".idea",
     ".git",
-    "__pycache__"
+    "__pycache__",
+    "Tools"
 )
 
 $ExcludedRelPrefixes = @(
-    "Content/PBChallenge/"
+    "Content/Materials/PB_Challenge/",
+    "Content/Textures/October2026/",
+    "Content/Textures/December2026/"
 )
 
 $ExcludedFileNames = @(
@@ -200,6 +205,7 @@ try {
             "BuildPlugin",
             "-Plugin=$StagedUplugin",
             "-Package=$TempBuilt",
+            "-TargetPlatforms=Win64",
             "-Rocket"
         )
         & $RunUAT @BuildArgs
@@ -222,9 +228,11 @@ try {
             }
         }
     }
-    $ResidualPB = Join-Path $StagedDir "Content\PBChallenge"
-    if (Test-Path -LiteralPath $ResidualPB) {
-        Remove-Item -LiteralPath $ResidualPB -Recurse -Force
+    foreach ($Prefix in $ExcludedRelPrefixes) {
+        $ResidualPath = Join-Path $StagedDir ($Prefix.TrimEnd('/').Replace('/', '\'))
+        if (Test-Path -LiteralPath $ResidualPath) {
+            Remove-Item -LiteralPath $ResidualPath -Recurse -Force
+        }
     }
 
     Write-Host "[4/4] Creating unencrypted zip with forward-slash entries..." -ForegroundColor Yellow
@@ -262,12 +270,8 @@ try {
         foreach ($Entry in $ReadArchive.Entries) {
             $TotalZipEntries++
             $E = $Entry.FullName
-            if ($E -match '(^|/)PBChallenge(/|$)' -or
-                $E -match '(^|/)Binaries(/|$)' -or
-                $E -match '(^|/)Intermediate(/|$)' -or
-                $E -match '(^|/)__pycache__(/|$)' -or
-                $E -match '(^|/)FAB_LISTING_GUIDE\.md$' -or
-                $E -match '\.pyc$') {
+            if ($E -match 'PB_Challenge|PBChallenge|October2026|December2026|UIForgePBChallengeWidget|Tools/|verify_plugin_invariants|live_mcp_smoke_test|Binaries/|Intermediate/|Saved/|__pycache__|\.pyc$' -or
+                $E -match '(^|/)FAB_LISTING_GUIDE\.md$') {
                 $BadHits.Add($E)
             }
         }
@@ -291,7 +295,7 @@ try {
     $ZipSizeMB = [math]::Round(((Get-Item -LiteralPath $ZipPath).Length / 1MB), 2)
     Write-Host ""
     Write-Host "Zip created : $ZipPath ($ZipSizeMB MB, $TotalZipEntries entries)" -ForegroundColor Green
-    Write-Host "Checks OK   : PBChallenge/, Binaries/, Intermediate/, __pycache__/, FAB_LISTING_GUIDE.md, and *.pyc are ABSENT." -ForegroundColor Green
+    Write-Host "Checks OK   : PB_Challenge, PBChallenge, October2026, December2026, UIForgePBChallengeWidget, Tools/, verify_plugin_invariants, live_mcp_smoke_test, Binaries/, Intermediate/, Saved/, __pycache__/, FAB_LISTING_GUIDE.md, and *.pyc are ABSENT." -ForegroundColor Green
 }
 finally {
     if (Test-Path -LiteralPath $TempRoot) {

@@ -45,11 +45,14 @@ void FUIForgeStudioEditorModule::StartupModule()
 			FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FUIForgeStudioEditorModule::RegisterMenus));
 	}
 
-	FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
-	PropertyModule.RegisterCustomClassLayout(
-		TEXT("UIForgeThemeDataAsset"),
-		FOnGetDetailCustomizationInstance::CreateStatic(&FUIForgeThemeDetailsCustomization::MakeInstance));
-	PropertyModule.NotifyCustomizationModuleChanged();
+	if (!IsRunningCommandlet())
+	{
+		FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
+		PropertyModule.RegisterCustomClassLayout(
+			TEXT("UIForgeThemeDataAsset"),
+			FOnGetDetailCustomizationInstance::CreateStatic(&FUIForgeThemeDetailsCustomization::MakeInstance));
+		PropertyModule.NotifyCustomizationModuleChanged();
+	}
 }
 
 void FUIForgeStudioEditorModule::ShutdownModule()
@@ -61,6 +64,7 @@ void FUIForgeStudioEditorModule::ShutdownModule()
 	{
 		FPropertyEditorModule& PropertyModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
 		PropertyModule.UnregisterCustomClassLayout(TEXT("UIForgeThemeDataAsset"));
+		PropertyModule.NotifyCustomizationModuleChanged();
 	}
 
 	if (FSlateApplication::IsInitialized())

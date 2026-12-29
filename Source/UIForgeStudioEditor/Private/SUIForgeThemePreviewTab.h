@@ -46,8 +46,6 @@ enum class EUIForgeStudioMode : uint8
 	MainMenu,
 	InventoryLoadout,
 	VictoryLootModal,
-	PBMainScreen,
-	PBInventory,
 	ThemeBoard
 };
 
@@ -129,7 +127,9 @@ public:
 	void SetActiveDrawer(EUIForgeDrawerTab NewDrawer);
 
 	//~ Begin SWidget Interface
+	virtual bool SupportsKeyboardFocus() const override { return true; }
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 	//~ End SWidget Interface
 
 	//~ Begin FGCObject Interface
@@ -170,6 +170,25 @@ private:
 	TSharedRef<SWidget> BuildThemeSheetPreviewWidget(UUIForgeThemeDataAsset* SheetTheme);
 	void RebuildWidgetTreeList();
 	void RebuildSelectedElementInspector();
+	void BuildInspectorQuickSwapSection(
+		const TWeakPtr<SUIForgeThemePreviewTab>& WeakSelf,
+		const FUIForgeElementStyle* Style,
+		bool bShowQuickSwapCard,
+		bool bSelIsImageOrBorder,
+		bool bSelHasLegacyBtnSprites,
+		bool bShowBtnStatesCard);
+	void BuildInspectorMoveResizeSection(
+		const TWeakPtr<SUIForgeThemePreviewTab>& WeakSelf,
+		const FUIForgeElementStyle* Style,
+		FName InspectedElem);
+	void BuildInspectorFXLayersSection(
+		const TWeakPtr<SUIForgeThemePreviewTab>& WeakSelf,
+		const FUIForgeElementStyle* Style);
+	void BuildInspectorColorAndAudioSection(
+		const TWeakPtr<SUIForgeThemePreviewTab>& WeakSelf,
+		const FUIForgeElementStyle* Style,
+		bool bShowColorHueCard,
+		bool bShowAudioCard);
 	void RebuildAIBridgePanel();
 	void RebuildPresetsPanel();
 	void RebuildThemesPanel();
@@ -196,6 +215,7 @@ private:
 	static FName ResolveElementGroupName(const UWidget* Widget);
 	bool CanMutateCustomWidgetTree() const;
 	bool CanEditPreviewTheme() const;
+	bool IsDemoThemeAsset() const;
 	void SelectElement(FName ElementName);
 	bool SelectFirstElementOfType(bool bPreferText, bool bPreferButton, bool bPreferPanel);
 	FUIForgeElementStyle* GetSelectedStyleMutable();
@@ -213,6 +233,7 @@ private:
 	void HandleDeleteWidget(FName ElementName);
 	void HandleDuplicateWidget(FName ElementName);
 	void HandleRenameWidgetClicked(FName ElementName);
+	void OpenElementContextMenu(FName ElementName, const FVector2D& ScreenPos);
 	void HandleToggleElementVisibility(FName ElementName);
 	FReply HandleCleanOrphansClicked();
 	FReply HandleBuildFromThemeClicked();
@@ -301,6 +322,8 @@ private:
 	void HandleCanvasSizeChanged(FName ElementName, FVector2D NewSize);
 	void HandleCanvasDragEnded(FName ElementName);
 	void HandleCanvasDeleteElement(FName ElementName);
+	void HandleCanvasRenameElement(FName ElementName);
+	void HandleCanvasElementContextMenu(FName ElementName, const FVector2D& ScreenPos);
 	void HandleCanvasGuidesChanged(const TArray<float>& InVGuides, const TArray<float>& InHGuides);
 	bool HandleQueryCanvasDragMetrics(FName ElementName, FVector2D& OutOffset, FVector2D& OutSize);
 
@@ -393,6 +416,7 @@ private:
 	FDelegateHandle BridgeStateChangedHandle;
 	FDelegateHandle CustomMotionPresetsChangedHandle;
 	FDelegateHandle CustomOverlayPresetsChangedHandle;
+	FDelegateHandle WidgetTreeMutatedHandle;
 	FDelegateHandle WorldCleanupHandle;
 	FDelegateHandle MapOpenedHandle;
 
@@ -408,7 +432,6 @@ private:
 	FString ActiveUIProjectPath;
 	FString ActiveProjectVariantName;
 	bool bShowDemoThemes = false;
-	bool bShowLegacyPBSamples = false;
 
 	FString CachedThemeName;
 	int32 CachedThemeElementCount = 0;
@@ -455,9 +478,10 @@ private:
 	TWeakPtr<SWindow> ActiveSavePresetModalWindow;
 	TWeakPtr<SWindow> ActiveLinkScreenModalWindow;
 
-	// Pre-mutation transactions held during live drags
+	// Pre-mutation transactions held during live drags & inline edits
 	TUniquePtr<FScopedTransaction> PendingColorTx;
 	TUniquePtr<FScopedTransaction> PendingLayoutTx;
+	TUniquePtr<FScopedTransaction> PendingEditTx;
 
 	// Canvas overlay & v2.9.0 viewport flags
 	bool bLightTheme = false;
@@ -498,4 +522,13 @@ private:
 	bool bNeedsInspectorCardsRefresh = false;
 	bool bNeedsAIBridgeRefresh = false;
 	bool bSuppressNextInspectorRebuild = false;
+
+	// Overlay rect throttling state (avoids unconditional per-frame WidgetTree walks when idle)
+	bool bNeedsOverlayRectRefresh = true;
+	FVector2D LastOverlayAbsSize = FVector2D::ZeroVector;
+	FVector2D LastOverlayCanvasDims = FVector2D::ZeroVector;
+	FVector2D LastOverlayPan = FVector2D::ZeroVector;
+	float LastOverlayZoom = -1.0f;
+	FName LastOverlaySelected = NAME_None;
+	bool bLastOverlayTestClickMode = false;
 };

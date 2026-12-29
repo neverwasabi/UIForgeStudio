@@ -14,8 +14,10 @@ Thumbs.db
 *.pyc
 __pycache__/
 
-# Game-specific showcase screens excluded from open-source / Fab releases
-Content/PBChallenge/
+# Game-specific showcase assets excluded from open-source / Fab releases
+Content/Materials/PB_Challenge/
+Content/Textures/October2026/
+Content/Textures/December2026/
 
 # Release archives & private store listing notes
 *.zip

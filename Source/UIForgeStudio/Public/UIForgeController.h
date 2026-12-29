@@ -57,6 +57,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio")
 	void SetElementActiveState(FName ElementName, bool bActive);
 
+	UFUNCTION(BlueprintPure, Category = "UI Forge Studio")
+	bool IsElementActiveState(FName ElementName) const;
+
 	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio")
 	void SetElementLockedState(FName ElementName, bool bLocked);
 
@@ -129,6 +132,37 @@ public:
 
 	virtual void BeginDestroy() override;
 
+	/** Internal per-overlay render-state cache used to avoid redundant Tick() MID and slot setter calls. */
+	struct FUIForgeOverlayRenderCache
+	{
+		bool bHasImageState = false;
+		ESlateVisibility LastVisibility = ESlateVisibility::Visible;
+		FVector2D LastPivot = FVector2D(0.5f, 0.5f);
+		FVector2D LastScale = FVector2D(1.0f, 1.0f);
+		FVector2D LastTranslation = FVector2D::ZeroVector;
+		float LastAngle = 0.0f;
+		float LastOpacity = 1.0f;
+
+		bool bHasMIDParams = false;
+		float LastEnableAnim = -1.0f;
+		float LastAnimSpeed = -1.0f;
+		float LastSheen = -1.0f;
+		float LastHover = -1.0f;
+		float LastPress = -1.0f;
+		float LastIntensity = -1.0f;
+		float LastWaveAmp = -1.0f;
+
+		bool bHasOverlayParams = false;
+		FLinearColor LastOverlayColor = FLinearColor::Transparent;
+		float LastOverlaySpeed = -1.0f;
+		float LastOverlayIntensity = -1.0f;
+		float LastOverlayOpacity = -1.0f;
+		float LastOverlayScale = -1.0f;
+		float LastOverlayFeather = -1.0f;
+		float LastOverlayCornerRadius = -1.0f;
+		float LastOverlayAspectRatio = -1.0f;
+	};
+
 private:
 	void CaptureBaseState(FUIForgeRegisteredWidget& Entry);
 	void RestoreBaseState(FUIForgeRegisteredWidget& Entry);
@@ -151,7 +185,8 @@ private:
 		const FLinearColor& TintColor,
 		bool bKeepBaseDisabledDimming,
 		const FSlateBrush* HoveredBrushOverride = nullptr,
-		const FSlateBrush* PressedBrushOverride = nullptr);
+		const FSlateBrush* PressedBrushOverride = nullptr,
+		const FMargin* BasePressedPadding = nullptr);
 	UMaterialInterface* ResolveFallbackMaterial(const UWidget* VisualWidget) const;
 	void HandleThemeChanged(UUIForgeThemeDataAsset* ChangedTheme);
 	void DiscoverNamedWidgets();
@@ -177,6 +212,7 @@ private:
 	TMap<FName, TObjectPtr<UMaterialInstanceDynamic>> ActiveFXLayerMIDs;
 
 	TMap<FName, TArray<FName>> ElementFXLayerKeys;
+	TMap<FName, FUIForgeOverlayRenderCache> OverlayRenderCaches;
 
 	struct FUIForgeClipRestoreInfo
 	{

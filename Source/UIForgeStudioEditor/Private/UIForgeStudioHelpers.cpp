@@ -1,6 +1,7 @@
 // Open-source under the MIT License. See LICENSE.
 
 #include "UIForgeStudioHelpers.h"
+#include <atomic>
 #include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -24,11 +25,13 @@
 #include "Engine/Blueprint.h"
 #include "Engine/Texture2D.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformTime.h"
 #include "IAssetTools.h"
 #include "K2Node_CallFunction.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Materials/MaterialInterface.h"
+#include "Math/RandomStream.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -40,6 +43,7 @@
 #include "UIForgeController.h"
 #include "UIForgeEditorSettings.h"
 #include "UIForgeThemeDataAsset.h"
+#include "UIForgeWidgetTreeHelper.h"
 #include "WidgetBlueprint.h"
 
 namespace UIForgeHelpersPrivate
@@ -83,14 +87,17 @@ namespace UIForgeHelpersPrivate
 		{
 			return nullptr;
 		}
-		const FString PackagePath = FPackageName::ObjectPathToPackageName(FString(ObjectPath));
+		const FString PathStr(ObjectPath);
+		const FString PackagePath = FPackageName::ObjectPathToPackageName(PathStr);
 		if (!FPackageName::IsValidLongPackageName(PackagePath))
 		{
 			return nullptr;
 		}
-		FString Filename;
-		if (!FPackageName::TryConvertLongPackageNameToFilename(PackagePath, Filename, FPackageName::GetAssetPackageExtension())
-			|| !FPaths::FileExists(Filename))
+		if (UMaterialInterface* Found = FindObject<UMaterialInterface>(nullptr, ObjectPath))
+		{
+			return UUIForgeThemeDataAsset::IsValidUIMaterial(Found) ? Found : nullptr;
+		}
+		if (!FPackageName::DoesPackageExist(PackagePath))
 		{
 			return nullptr;
 		}
@@ -104,14 +111,17 @@ namespace UIForgeHelpersPrivate
 		{
 			return nullptr;
 		}
-		const FString PackagePath = FPackageName::ObjectPathToPackageName(FString(ObjectPath));
+		const FString PathStr(ObjectPath);
+		const FString PackagePath = FPackageName::ObjectPathToPackageName(PathStr);
 		if (!FPackageName::IsValidLongPackageName(PackagePath))
 		{
 			return nullptr;
 		}
-		FString Filename;
-		if (!FPackageName::TryConvertLongPackageNameToFilename(PackagePath, Filename, FPackageName::GetAssetPackageExtension())
-			|| !FPaths::FileExists(Filename))
+		if (UTexture2D* Found = FindObject<UTexture2D>(nullptr, ObjectPath))
+		{
+			return Found;
+		}
+		if (!FPackageName::DoesPackageExist(PackagePath))
 		{
 			return nullptr;
 		}
@@ -489,7 +499,7 @@ namespace UIForgeHelpersPrivate
 		return false;
 	}
 
-	bool ParseSingleOverlayPreset(const TSharedPtr<FJsonObject>& Obj, FUIForgeCustomOverlayPreset& OutPreset, FString& OutError)
+	bool ParseSingleOverlayPreset(const TSharedPtr<FJsonObject>& Obj, FUIForgeCustomOverlayPreset& OutPreset, FString& OutError, bool bValidateMaterialAsset = true)
 	{
 		if (!Obj.IsValid())
 		{
@@ -554,6 +564,25 @@ namespace UIForgeHelpersPrivate
 			return false;
 		}
 		OutPreset.MaterialPath = NormalizeOverlayObjectPath(RawMatPath);
+		if (bValidateMaterialAsset)
+		{
+			const FString PkgPath = FPackageName::ObjectPathToPackageName(OutPreset.MaterialPath);
+			UMaterialInterface* LoadedMat = FindObject<UMaterialInterface>(nullptr, *OutPreset.MaterialPath);
+			if (!IsValid(LoadedMat) && FPackageName::DoesPackageExist(PkgPath))
+			{
+				LoadedMat = LoadObject<UMaterialInterface>(nullptr, *OutPreset.MaterialPath);
+			}
+			if (!IsValid(LoadedMat))
+			{
+				OutError = FString::Printf(TEXT("Overlay preset '%s' references missing or unloadable material_path '%s'."), *SafeId, *OutPreset.MaterialPath);
+				return false;
+			}
+			if (!UUIForgeThemeDataAsset::IsValidUIMaterial(LoadedMat))
+			{
+				OutError = FString::Printf(TEXT("Overlay preset '%s' material_path '%s' is not a valid MD_UI (User Interface domain) material."), *SafeId, *OutPreset.MaterialPath);
+				return false;
+			}
+		}
 
 		const TSharedPtr<FJsonValue> ColorVal = Obj->HasField(TEXT("color")) ? Obj->TryGetField(TEXT("color")) : Obj->TryGetField(TEXT("Color"));
 		if (ColorVal.IsValid() && !ParseJsonColorFlexible(ColorVal, OutPreset.Color))
@@ -563,7 +592,7 @@ namespace UIForgeHelpersPrivate
 		}
 
 		const TSharedPtr<FJsonValue> PadVal = Obj->HasField(TEXT("padding")) ? Obj->TryGetField(TEXT("padding")) : Obj->TryGetField(TEXT("Padding"));
-		if (PadVal.IsValid() && !ParseJsonVec2Flexible(PadVal, OutPreset.Padding, 0.0f, 512.0f))
+		if (PadVal.IsValid() && !ParseJsonVec2Flexible(PadVal, OutPreset.Padding, -256.0f, 512.0f))
 		{
 			OutError = FString::Printf(TEXT("Overlay preset '%s' has invalid 'padding'; expected number, [x,y], or {x,y}."), *SafeId);
 			return false;
@@ -584,11 +613,15 @@ namespace UIForgeHelpersPrivate
 		}
 		if (Obj->TryGetNumberField(TEXT("scale"), NumVal) || Obj->TryGetNumberField(TEXT("Scale"), NumVal))
 		{
-			OutPreset.Scale = ClampFiniteFloat(NumVal, OutPreset.Scale, 0.1f, 8.0f);
+			OutPreset.Scale = ClampFiniteFloat(NumVal, OutPreset.Scale, 0.05f, 16.0f);
 		}
 		if (Obj->TryGetNumberField(TEXT("feather"), NumVal) || Obj->TryGetNumberField(TEXT("Feather"), NumVal))
 		{
 			OutPreset.Feather = ClampFiniteFloat(NumVal, OutPreset.Feather, 0.0f, 1.0f);
+		}
+		if (Obj->TryGetNumberField(TEXT("corner_radius"), NumVal) || Obj->TryGetNumberField(TEXT("CornerRadius"), NumVal))
+		{
+			OutPreset.CornerRadius = ClampFiniteFloat(NumVal, OutPreset.CornerRadius, 0.0f, 0.5f);
 		}
 		if (Obj->TryGetNumberField(TEXT("z_offset"), NumVal) || Obj->TryGetNumberField(TEXT("ZOffset"), NumVal))
 		{
@@ -624,6 +657,7 @@ namespace UIForgeHelpersPrivate
 		Obj->SetNumberField(TEXT("opacity"), Preset.Opacity);
 		Obj->SetNumberField(TEXT("scale"), Preset.Scale);
 		Obj->SetNumberField(TEXT("feather"), Preset.Feather);
+		Obj->SetNumberField(TEXT("corner_radius"), Preset.CornerRadius);
 		Obj->SetNumberField(TEXT("z_offset"), Preset.ZOffset);
 		return Obj;
 	}
@@ -639,20 +673,22 @@ namespace UIForgeHelpersPrivate
 		return Out;
 	}
 
-	void AddOrReplaceLayerByName(FUIForgeElementStyle& Style, const FUIForgeFXLayer& NewLayer)
+	bool AddOrReplaceLayerByName(FUIForgeElementStyle& Style, const FUIForgeFXLayer& NewLayer)
 	{
 		for (FUIForgeFXLayer& Existing : Style.FXLayers)
 		{
 			if (Existing.LayerName == NewLayer.LayerName)
 			{
 				Existing = NewLayer;
-				return;
+				return true;
 			}
 		}
 		if (Style.FXLayers.Num() < 16)
 		{
 			Style.FXLayers.Add(NewLayer);
+			return true;
 		}
+		return false;
 	}
 }
 
@@ -877,67 +913,75 @@ void FUIForgeContrastAnalyzer::AnalyzeAllTextElements(
 bool FUIForgeContrastAnalyzer::ApplyAutoOutlineFix(
 	UUIForgeThemeDataAsset* Theme,
 	FName ElementName,
-	const FUIForgeContrastResult& Result)
+	const FUIForgeContrastResult& Result,
+	bool bBroadcast)
 {
 	if (!IsValid(Theme) || ElementName.IsNone())
 	{
 		return false;
 	}
 
-	FScopedTransaction Tx(NSLOCTEXT("UIForgeStudio", "AutoOutlineFix", "UI Forge: Auto-Fix Text Contrast"));
-	Theme->Modify();
-
-	FUIForgeElementStyle* Style = Theme->FindOrAddElementStyle(TEXT("05. Text Labels"), ElementName);
-	if (!Style)
 	{
-		return false;
-	}
+		FScopedTransaction Tx(NSLOCTEXT("UIForgeStudio", "AutoOutlineFix", "UI Forge: Auto-Fix Text Contrast"));
+		Theme->Modify();
 
-	const float TextLum = ComputeRelativeLuminance(Result.TextColor);
-	const float BgLum = ComputeRelativeLuminance(Result.EstimatedBgColor);
-	Style->bOverrideTextOutline = true;
-	Style->OutlineSize = 2;
-
-	if (TextLum < 0.25f)
-	{
-		if (BgLum < 0.35f)
+		FUIForgeElementStyle* Style = Theme->FindOrAddElementStyle(TEXT("05. Text Labels"), ElementName);
+		if (!Style)
 		{
-			// Dark-on-dark -> brighten text and keep dark outline.
-			Style->bOverrideTextColor = true;
-			Style->TextColor = FLinearColor(0.95f, 0.97f, 1.0f, 1.0f);
+			Tx.Cancel();
+			return false;
+		}
+
+		const float TextLum = ComputeRelativeLuminance(Result.TextColor);
+		const float BgLum = ComputeRelativeLuminance(Result.EstimatedBgColor);
+		Style->bOverrideTextOutline = true;
+		Style->OutlineSize = 2;
+
+		if (TextLum < 0.25f)
+		{
+			if (BgLum < 0.35f)
+			{
+				// Dark-on-dark -> brighten text and keep dark outline.
+				Style->bOverrideTextColor = true;
+				Style->TextColor = FLinearColor(0.95f, 0.97f, 1.0f, 1.0f);
+				Style->OutlineColor = FLinearColor(0.01f, 0.015f, 0.03f, 0.98f);
+			}
+			else
+			{
+				// Dark-on-light -> crisp light outline.
+				Style->OutlineColor = FLinearColor(0.96f, 0.98f, 1.0f, 0.92f);
+			}
+		}
+		else if (BgLum > 0.65f)
+		{
+			// Light-on-light -> darken text OR use strong dark outline (never push toward white-on-white).
 			Style->OutlineColor = FLinearColor(0.01f, 0.015f, 0.03f, 0.98f);
+			if (Result.ContrastRatio < 2.2f)
+			{
+				Style->bOverrideTextColor = true;
+				Style->TextColor = FLinearColor(0.04f, 0.06f, 0.10f, 1.0f);
+				Style->OutlineColor = FLinearColor(0.96f, 0.98f, 1.0f, 0.85f);
+			}
 		}
 		else
 		{
-			// Dark-on-light -> crisp light outline.
-			Style->OutlineColor = FLinearColor(0.96f, 0.98f, 1.0f, 0.92f);
+			Style->OutlineColor = FLinearColor(0.01f, 0.015f, 0.03f, 0.98f);
+			if (Result.ContrastRatio < 2.2f)
+			{
+				Style->bOverrideTextColor = true;
+				Style->TextColor = (BgLum < 0.45f)
+					? FLinearColor(0.98f, 0.99f, 1.0f, 1.0f)
+					: FLinearColor(0.04f, 0.06f, 0.10f, 1.0f);
+			}
 		}
-	}
-	else if (BgLum > 0.65f)
-	{
-		// Light-on-light -> darken text OR use strong dark outline (never push toward white-on-white).
-		Style->OutlineColor = FLinearColor(0.01f, 0.015f, 0.03f, 0.98f);
-		if (Result.ContrastRatio < 2.2f)
-		{
-			Style->bOverrideTextColor = true;
-			Style->TextColor = FLinearColor(0.04f, 0.06f, 0.10f, 1.0f);
-			Style->OutlineColor = FLinearColor(0.96f, 0.98f, 1.0f, 0.85f);
-		}
-	}
-	else
-	{
-		Style->OutlineColor = FLinearColor(0.01f, 0.015f, 0.03f, 0.98f);
-		if (Result.ContrastRatio < 2.2f)
-		{
-			Style->bOverrideTextColor = true;
-			Style->TextColor = (BgLum < 0.45f)
-				? FLinearColor(0.98f, 0.99f, 1.0f, 1.0f)
-				: FLinearColor(0.04f, 0.06f, 0.10f, 1.0f);
-		}
+
+		Theme->MarkPackageDirty();
 	}
 
-	Theme->MarkPackageDirty();
-	Theme->OnThemeChanged.Broadcast(Theme);
+	if (bBroadcast)
+	{
+		Theme->OnThemeChanged.Broadcast(Theme);
+	}
 	return true;
 }
 
@@ -1093,7 +1137,8 @@ FUIForgeProChecklistReport FUIForgeProChecklistAnalyzer::Analyze(
 	// 1. 4/8px grid alignment on Theme PositionOffset values
 	{
 		TArray<FName> GridOffenders;
-		if (IsValid(Theme))
+		const bool bHasTheme = IsValid(Theme);
+		if (bHasTheme)
 		{
 			for (const FUIForgeElementGroup& Group : Theme->ScreenGroups)
 			{
@@ -1114,11 +1159,13 @@ FUIForgeProChecklistReport FUIForgeProChecklistAnalyzer::Analyze(
 				}
 			}
 		}
-		const bool bPass = (GridOffenders.Num() == 0);
+		const bool bPass = bHasTheme && (GridOffenders.Num() == 0);
 		AddItem(
 			bPass,
 			TEXT("4/8px Grid Alignment"),
-			bPass ? TEXT("All PositionOffset values align to 4px grid.") : FString::Printf(TEXT("%d element(s) off 4px grid."), GridOffenders.Num()),
+			!bHasTheme
+				? TEXT("No Theme Data Asset provided for 4px grid check.")
+				: (bPass ? TEXT("All PositionOffset values align to 4px grid.") : FString::Printf(TEXT("%d element(s) off 4px grid."), GridOffenders.Num())),
 			MoveTemp(GridOffenders));
 	}
 
@@ -1139,6 +1186,7 @@ FUIForgeProChecklistReport FUIForgeProChecklistAnalyzer::Analyze(
 	// 3. >= 48x48px touch targets on UButtons
 	{
 		TArray<FName> SmallButtons;
+		TArray<FName> UnresolvedButtons;
 		if (IsValid(TreeToScan))
 		{
 			TreeToScan->ForEachWidget([&](UWidget* W)
@@ -1180,18 +1228,44 @@ FUIForgeProChecklistReport FUIForgeProChecklistAnalyzer::Analyze(
 						}
 					}
 				}
-				if (Size.X >= 1.0f && Size.Y >= 1.0f && (Size.X < 48.0f || Size.Y < 48.0f))
+				if (Size.X < 1.0f || Size.Y < 1.0f)
+				{
+					UnresolvedButtons.AddUnique(BtnName);
+				}
+				else if (Size.X < 48.0f || Size.Y < 48.0f)
 				{
 					SmallButtons.AddUnique(BtnName);
 				}
 			});
 		}
-		const bool bPass = (SmallButtons.Num() == 0);
+		TArray<FName> Offenders = SmallButtons;
+		for (const FName& UnresName : UnresolvedButtons)
+		{
+			Offenders.AddUnique(UnresName);
+		}
+		const bool bPass = (SmallButtons.Num() == 0 && UnresolvedButtons.Num() == 0);
+		FString Detail;
+		if (bPass)
+		{
+			Detail = TEXT("All interactive buttons meet 48x48px minimum.");
+		}
+		else if (SmallButtons.Num() > 0 && UnresolvedButtons.Num() > 0)
+		{
+			Detail = FString::Printf(TEXT("%d button(s) smaller than 48x48px and %d with unresolved size."), SmallButtons.Num(), UnresolvedButtons.Num());
+		}
+		else if (UnresolvedButtons.Num() > 0)
+		{
+			Detail = FString::Printf(TEXT("%d button(s) have unresolved size (< 1px); set explicit size or measure live layout."), UnresolvedButtons.Num());
+		}
+		else
+		{
+			Detail = FString::Printf(TEXT("%d button(s) smaller than 48x48px."), SmallButtons.Num());
+		}
 		AddItem(
 			bPass,
-			TEXT("Touch Targets >= 48×48px"),
-			bPass ? TEXT("All interactive buttons meet 48×48px minimum.") : FString::Printf(TEXT("%d button(s) smaller than 48×48px."), SmallButtons.Num()),
-			MoveTemp(SmallButtons));
+			TEXT("Touch Targets >= 48x48px"),
+			Detail,
+			MoveTemp(Offenders));
 	}
 
 	// 4. Text outline over animated FX
@@ -1277,6 +1351,11 @@ bool FUIForgeProChecklistAnalyzer::WrapWidgetBlueprintRootInSafeZone(UWidgetBlue
 	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree) || !IsValid(WidgetBP->WidgetTree->RootWidget))
 	{
 		OutMessage = TEXT("Select a valid custom WidgetBlueprint (WBP_*) with a root widget first.");
+		return false;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		OutMessage = TEXT("Cannot modify read-only or plugin WidgetBlueprint. Only mutable /Game/... packages can be wrapped in SafeZone.");
 		return false;
 	}
 
@@ -1616,8 +1695,7 @@ bool FUIForgePresetCatalog::ApplyOverlayFXPresetToStyle(FUIForgeElementStyle& St
 	Layer.OverlayColor = FoundPreset->DefaultColor;
 
 	Style.bEnableMaterialAnimation = true;
-	UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
-	return true;
+	return UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
 }
 
 FVector2D FUIForgePresetCatalog::ComputeCompensatedAnchorOffset(
@@ -1738,7 +1816,7 @@ bool FUIForgePresetCatalog::BuildFXLayerFromPreset(FName PresetId, FUIForgeFXLay
 	return false;
 }
 
-bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style, FName PresetId, FString& OutSummary)
+bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style, FName PresetId, FString& OutSummary, bool bClearMaterials)
 {
 	if (PresetId == TEXT("None"))
 	{
@@ -1747,10 +1825,13 @@ bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style,
 		Style.bOverrideShaderFX = false;
 		Style.bEnableMaterialAnimation = false;
 		Style.bUseProceduralFX = false;
-		Style.IdleMaterial = nullptr;
-		Style.HoveredMaterial = nullptr;
-		Style.PressedMaterial = nullptr;
-		Style.ActiveMaterial = nullptr;
+		if (bClearMaterials)
+		{
+			Style.IdleMaterial = nullptr;
+			Style.HoveredMaterial = nullptr;
+			Style.PressedMaterial = nullptr;
+			Style.ActiveMaterial = nullptr;
+		}
 		Style.WaveAmplitude = 0.0f;
 		Style.GlowIntensity = 0.0f;
 		Style.AnimSpeedMultiplier = 1.0f;
@@ -1758,11 +1839,13 @@ bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style,
 		Style.PressScale = 1.0f;
 		Style.IdlePulseAmplitude = 0.0f;
 		Style.IdlePulseSpeed = 1.0f;
-		OutSummary = TEXT("Cleared FX layers, materials, and reset juice/shader overrides");
+		OutSummary = bClearMaterials
+			? TEXT("Cleared FX layers, materials, and reset juice/shader overrides")
+			: TEXT("Cleared FX layers and reset juice/shader overrides (preserved materials)");
 		return true;
 	}
 
-	// Verify known preset before clearing existing preset state so unknown IDs never wipe user styling.
+	// Verify known built-in preset before clearing existing preset state so unknown IDs never wipe user styling.
 	const bool bKnownPreset =
 		PresetId == TEXT("IdlePulse") ||
 		PresetId == TEXT("NeonWave") ||
@@ -1773,6 +1856,24 @@ bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style,
 		PresetId == TEXT("MythicAura");
 	if (!bKnownPreset)
 	{
+		// Fall back to custom agent motion presets stored in CustomMotionPresets.json.
+		TArray<FUIForgeCustomMotionRecipe> CustomRecipes;
+		if (LoadCustomMotionPresets(CustomRecipes))
+		{
+			for (const FUIForgeCustomMotionRecipe& Recipe : CustomRecipes)
+			{
+				if (Recipe.PresetId == PresetId)
+				{
+					if (!ApplyCustomMotionPresetToStyle(Style, Recipe))
+					{
+						OutSummary = FString::Printf(TEXT("Failed to apply custom motion preset '%s' (max 16 FX layers reached)."), *PresetId.ToString());
+						return false;
+					}
+					OutSummary = FString::Printf(TEXT("Applied custom motion preset '%s' (%s)"), *PresetId.ToString(), *Recipe.DisplayName);
+					return true;
+				}
+			}
+		}
 		OutSummary = FString::Printf(TEXT("Unknown preset '%s'"), *PresetId.ToString());
 		return false;
 	}
@@ -1788,15 +1889,15 @@ bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style,
 
 	if (PresetId == TEXT("IdlePulse"))
 	{
-		Style.IdleMaterial = nullptr;
 		Style.bEnableMaterialAnimation = true;
 		Style.bOverrideJuice = true;
 		Style.IdlePulseAmplitude = 0.032f;
 		Style.IdlePulseSpeed = 3.2f;
 		FUIForgeFXLayer Layer;
-		if (BuildFXLayerFromPreset(TEXT("SoftHalo"), Layer))
+		if (BuildFXLayerFromPreset(TEXT("SoftHalo"), Layer) && !UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer))
 		{
-			UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
+			OutSummary = TEXT("Failed to add SoftHalo layer (max 16 FX layers reached).");
+			return false;
 		}
 		OutSummary = TEXT("Applied Idle Pulse (breathing scale + Soft Pulse motion layer)");
 		return true;
@@ -1812,9 +1913,10 @@ bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style,
 		Style.WaveAmplitude = 0.035f;
 		Style.GlowIntensity = 1.6f;
 		FUIForgeFXLayer Layer;
-		if (BuildFXLayerFromPreset(TEXT("FloatBob"), Layer))
+		if (BuildFXLayerFromPreset(TEXT("FloatBob"), Layer) && !UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer))
 		{
-			UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
+			OutSummary = TEXT("Failed to add FloatBob layer (max 16 FX layers reached).");
+			return false;
 		}
 		OutSummary = TEXT("Applied Neon Wave (Cyber Teal MD_UI + Float Bob motion)");
 		return true;
@@ -1830,9 +1932,10 @@ bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style,
 		Style.WaveAmplitude = 0.045f;
 		Style.GlowIntensity = 1.9f;
 		FUIForgeFXLayer Layer;
-		if (BuildFXLayerFromPreset(TEXT("Heartbeat"), Layer))
+		if (BuildFXLayerFromPreset(TEXT("Heartbeat"), Layer) && !UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer))
 		{
-			UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
+			OutSummary = TEXT("Failed to add Heartbeat layer (max 16 FX layers reached).");
+			return false;
 		}
 		OutSummary = TEXT("Applied Flame Shimmer (WaveFlame Tower MD_UI + Heartbeat motion)");
 		return true;
@@ -1845,28 +1948,28 @@ bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style,
 		}
 		Style.bEnableMaterialAnimation = true;
 		FUIForgeFXLayer Layer;
-		if (BuildFXLayerFromPreset(TEXT("BreathDrift"), Layer))
+		if (BuildFXLayerFromPreset(TEXT("BreathDrift"), Layer) && !UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer))
 		{
-			UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
+			OutSummary = TEXT("Failed to add BreathDrift layer (max 16 FX layers reached).");
+			return false;
 		}
 		OutSummary = TEXT("Applied Glass Sheen (LiquidGlass Cyan MD_UI + Figure-8 Drift motion)");
 		return true;
 	}
 	if (PresetId == TEXT("ElectricRim"))
 	{
-		Style.IdleMaterial = nullptr;
 		Style.bEnableMaterialAnimation = true;
 		FUIForgeFXLayer Layer;
-		if (BuildFXLayerFromPreset(TEXT("WiggleAttn"), Layer))
+		if (BuildFXLayerFromPreset(TEXT("WiggleAttn"), Layer) && !UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer))
 		{
-			UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
+			OutSummary = TEXT("Failed to add WiggleAttn layer (max 16 FX layers reached).");
+			return false;
 		}
 		OutSummary = TEXT("Applied Electric Rim (Attention Wiggle motion)");
 		return true;
 	}
 	if (PresetId == TEXT("BouncePress"))
 	{
-		Style.IdleMaterial = nullptr;
 		Style.bEnableMaterialAnimation = true;
 		Style.bOverrideJuice = true;
 		Style.HoverScale = 1.11f;
@@ -1874,9 +1977,10 @@ bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style,
 		Style.IdlePulseAmplitude = 0.015f;
 		Style.IdlePulseSpeed = 2.8f;
 		FUIForgeFXLayer Layer;
-		if (BuildFXLayerFromPreset(TEXT("PopBounce"), Layer))
+		if (BuildFXLayerFromPreset(TEXT("PopBounce"), Layer) && !UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer))
 		{
-			UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
+			OutSummary = TEXT("Failed to add PopBounce layer (max 16 FX layers reached).");
+			return false;
 		}
 		OutSummary = TEXT("Applied Bounce Press (Hover 1.11x / Press 0.87x + Pop Bounce motion)");
 		return true;
@@ -1894,14 +1998,19 @@ bool FUIForgePresetCatalog::ApplyQuickPresetToStyle(FUIForgeElementStyle& Style,
 		Style.IdlePulseAmplitude = 0.025f;
 		Style.IdlePulseSpeed = 2.6f;
 		FUIForgeFXLayer L1, L2;
-		if (BuildFXLayerFromPreset(TEXT("SoftHalo"), L1))
+		if (BuildFXLayerFromPreset(TEXT("SoftHalo"), L1) && !UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, L1))
 		{
-			UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, L1);
+			OutSummary = TEXT("Failed to add SoftHalo layer (max 16 FX layers reached).");
+			return false;
 		}
 		if (BuildFXLayerFromPreset(TEXT("PendulumSway"), L2))
 		{
 			L2.Opacity = 0.6f;
-			UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, L2);
+			if (!UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, L2))
+			{
+				OutSummary = TEXT("Failed to add PendulumSway layer (max 16 FX layers reached).");
+				return false;
+			}
 		}
 		OutSummary = TEXT("Applied Mythic Aura (Gold Bevel MD_UI + Soft Pulse + Pendulum Sway)");
 		return true;
@@ -1964,7 +2073,7 @@ bool FUIForgePresetCatalog::StringToMotionChannel(const FString& InStr, EUIForge
 	return false;
 }
 
-bool FUIForgePresetCatalog::ParseCustomMotionPresetsJson(const FString& JsonText, TArray<FUIForgeCustomMotionRecipe>& OutPresets, FString& OutError)
+bool FUIForgePresetCatalog::ParseCustomMotionPresetsJson(const FString& JsonText, TArray<FUIForgeCustomMotionRecipe>& OutPresets, FString& OutError, bool bAllowEmpty)
 {
 	OutPresets.Reset();
 	constexpr int32 MaxCustomMotionJsonChars = 1024 * 1024;
@@ -2014,6 +2123,10 @@ bool FUIForgePresetCatalog::ParseCustomMotionPresetsJson(const FString& JsonText
 
 	if (CandidateObjects.Num() == 0)
 	{
+		if (bAllowEmpty)
+		{
+			return true;
+		}
 		OutError = TEXT("No motion preset objects found in JSON.");
 		return false;
 	}
@@ -2062,7 +2175,7 @@ bool FUIForgePresetCatalog::LoadCustomMotionPresets(TArray<FUIForgeCustomMotionR
 	}
 
 	FString ParseErr;
-	return ParseCustomMotionPresetsJson(JsonText, OutPresets, ParseErr);
+	return ParseCustomMotionPresetsJson(JsonText, OutPresets, ParseErr, /*bAllowEmpty=*/true);
 }
 
 FString FUIForgePresetCatalog::SerializeCustomMotionPresetsJson(const TArray<FUIForgeCustomMotionRecipe>& Presets)
@@ -2281,7 +2394,7 @@ void FUIForgePresetCatalog::GenerateLocalMotionPresets(const FString& UserPrompt
 	};
 
 	TArray<FArchetype> Archetypes;
-	Archetypes.Reserve(9);
+	Archetypes.Reserve(18);
 
 	// 0: Flag / Wind / Cloth / Banner / Ribbon
 	Archetypes.Add({
@@ -2407,34 +2520,212 @@ void FUIForgePresetCatalog::GenerateLocalMotionPresets(const FString& UserPrompt
 		}
 	});
 
+	// 9: Elastic / Rubber / Snap
+	Archetypes.Add({
+		TEXT("ElasticRubberSnap"),
+		TEXT("Elastic Rubber Snap"),
+		TEXT("Asymmetric X/Y squash-stretch elastic snap with crisp settle"),
+		1.45f,
+		{
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::PulseDecay, 1.5f,  0.14f,  0.0f,  2.8f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::PulseDecay, 1.5f, -0.11f,  0.25f, 2.8f),
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::Sin,        3.0f,  4.0f,   0.0f,  2.6f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Cos,        2.0f,  2.8f,   0.4f,  2.4f)
+		}
+	});
+
+	// 10: Vinyl / Spin / Twist
+	Archetypes.Add({
+		TEXT("VinylSpinPop"),
+		TEXT("Vinyl Spin Pop"),
+		TEXT("Subtle tilt-twist settle with clean tactile scale pop"),
+		1.8f,
+		{
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::PulseDecay, 1.0f, 11.5f,   0.0f,  2.2f),
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::PulseDecay, 1.0f,  0.085f, 0.0f,  2.8f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::PulseDecay, 1.0f,  0.085f, 0.15f, 2.8f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Sin,        1.0f, -3.5f,   0.2f,  1.4f)
+		}
+	});
+
+	// 11: Comic / Slam / Heavy
+	Archetypes.Add({
+		TEXT("ComicSlamImpact"),
+		TEXT("Comic Slam Impact"),
+		TEXT("Heavy drop-in comic punch with damped micro-recoil settle"),
+		1.3f,
+		{
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::PulseDecay, 1.0f, -14.0f,  0.0f,  3.6f),
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::PulseDecay, 1.5f,   0.15f, 0.35f, 3.4f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::PulseDecay, 1.5f,  -0.13f, 0.35f, 3.4f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Sin,        5.0f,   3.5f,  0.1f,  3.8f)
+		}
+	});
+
+	// 12: Zero-G / Figure-8 / Infinity / Orbit
+	Archetypes.Add({
+		TEXT("ZeroGFigure8"),
+		TEXT("Zero-G Figure-8"),
+		TEXT("Silky Lissajous figure-8 drift with gentle orbital tilt"),
+		3.8f,
+		{
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::Sin, 1.0f, 9.5f,   0.0f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Sin, 2.0f, 5.0f,   0.35f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Cos, 1.0f, 2.6f,   0.0f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::Sin, 1.0f, 0.022f, 0.9f,  0.0f)
+		}
+	});
+
+	// 13: Laser / Charge / Hum
+	Archetypes.Add({
+		TEXT("LaserChargeHum"),
+		TEXT("Laser Charge Hum"),
+		TEXT("Tight high-frequency charging hum with rising scale pulse"),
+		1.5f,
+		{
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::Sin,    11.0f,  2.4f,  0.0f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Cos,    13.0f,  1.6f,  0.4f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::AbsSin,  2.0f,  0.065f, 0.0f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::AbsSin,  2.0f,  0.065f, 0.0f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::Opacity,    EUIForgeMotionWave::Sin,     4.0f, -0.12f, 0.2f, 0.0f)
+		}
+	});
+
+	// 14: Heartbeat / Alert / Urgent
+	Archetypes.Add({
+		TEXT("HeartbeatAlert"),
+		TEXT("Heartbeat Alert"),
+		TEXT("Dramatic double-pulse urgency thump with alpha breath"),
+		1.6f,
+		{
+			MakeTerm(EUIForgeMotionChannel::ScaleX,    EUIForgeMotionWave::PulseDecay, 2.0f,  0.115f, 0.0f,  2.9f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,    EUIForgeMotionWave::PulseDecay, 2.0f,  0.115f, 0.0f,  2.9f),
+			MakeTerm(EUIForgeMotionChannel::Opacity,   EUIForgeMotionWave::AbsSin,     2.0f, -0.22f,  0.25f, 0.0f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg, EUIForgeMotionWave::Sin,        4.0f,  2.0f,   0.0f,  3.2f)
+		}
+	});
+
+	// 15: Wind Chime / Pendulum / Bell
+	Archetypes.Add({
+		TEXT("WindChimeSway"),
+		TEXT("Wind Chime Sway"),
+		TEXT("Delicate harmonic pendulum sway with slow vertical float"),
+		3.4f,
+		{
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Sin, 1.0f, 5.2f, 0.0f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Cos, 2.0f, 1.8f, 0.7f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Sin, 0.5f, 5.5f, 0.3f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::Sin, 1.0f, 3.8f, 0.15f, 0.0f)
+		}
+	});
+
+	// 16: Hologram / Scan / Stutter
+	Archetypes.Add({
+		TEXT("HologramScanStutter"),
+		TEXT("Hologram Scan Stutter"),
+		TEXT("Cyber stepped alpha scan stutter with crisp micro X-jitter"),
+		1.7f,
+		{
+			MakeTerm(EUIForgeMotionChannel::Opacity,    EUIForgeMotionWave::NoiseStep, 6.0f, -0.30f,  0.2f, 0.4f),
+			MakeTerm(EUIForgeMotionChannel::TranslateX, EUIForgeMotionWave::NoiseStep, 5.0f,  4.8f,   0.8f, 0.7f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::NoiseStep, 4.0f,  0.035f, 0.5f, 0.8f),
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Sin,       1.0f,  2.2f,   0.0f, 0.0f)
+		}
+	});
+
+	// 17: Trophy / Fanfare / Win / Victory
+	Archetypes.Add({
+		TEXT("TrophyFanfareHop"),
+		TEXT("Trophy Fanfare Hop"),
+		TEXT("Celebratory bouncy vertical arc with cheerful tilt wiggle"),
+		1.75f,
+		{
+			MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::AbsSin, 2.0f, -12.0f,  0.0f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::RotateDeg,  EUIForgeMotionWave::Sin,    2.0f,   6.5f,  0.2f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleX,     EUIForgeMotionWave::Cos,    2.0f,   0.06f, 0.0f,  0.0f),
+			MakeTerm(EUIForgeMotionChannel::ScaleY,     EUIForgeMotionWave::Sin,    2.0f,   0.085f, 0.15f, 0.0f)
+		}
+	});
+
 	TArray<int32> OrderedIndices;
-	static const TCHAR* const FlagKws[]   = { TEXT("flag"), TEXT("wind"), TEXT("cloth"), TEXT("banner"), TEXT("ribbon") };
-	static const TCHAR* const JellyKws[]  = { TEXT("jelly"), TEXT("squash"), TEXT("elastic"), TEXT("spring"), TEXT("rubber") };
-	static const TCHAR* const BounceKws[] = { TEXT("bounce"), TEXT("pop"), TEXT("hop"), TEXT("jump") };
-	static const TCHAR* const GlitchKws[] = { TEXT("glitch"), TEXT("cyber"), TEXT("neon"), TEXT("flicker"), TEXT("corrupt") };
-	static const TCHAR* const ShakeKws[]  = { TEXT("shake"), TEXT("jitter"), TEXT("rumble"), TEXT("quake"), TEXT("hit") };
-	static const TCHAR* const PunchKws[]  = { TEXT("punch"), TEXT("slam"), TEXT("impact"), TEXT("kick"), TEXT("recoil") };
-	static const TCHAR* const FloatKws[]  = { TEXT("float"), TEXT("hover"), TEXT("levitate"), TEXT("bob"), TEXT("cloud"), TEXT("drift") };
-	static const TCHAR* const SwayKws[]   = { TEXT("sway"), TEXT("pendulum"), TEXT("swing"), TEXT("rock"), TEXT("tilt") };
-	static const TCHAR* const PulseKws[]  = { TEXT("pulse"), TEXT("heart"), TEXT("beat"), TEXT("breath"), TEXT("glow"), TEXT("coin"), TEXT("loot"), TEXT("card") };
+	static const TCHAR* const FlagKws[]    = { TEXT("flag"), TEXT("wind"), TEXT("cloth"), TEXT("banner"), TEXT("ribbon") };
+	static const TCHAR* const JellyKws[]   = { TEXT("jelly"), TEXT("squash"), TEXT("spring") };
+	static const TCHAR* const BounceKws[]  = { TEXT("bounce"), TEXT("pop"), TEXT("hop"), TEXT("jump") };
+	static const TCHAR* const GlitchKws[]  = { TEXT("glitch"), TEXT("neon"), TEXT("flicker"), TEXT("corrupt") };
+	static const TCHAR* const ShakeKws[]   = { TEXT("shake"), TEXT("jitter"), TEXT("rumble"), TEXT("quake"), TEXT("hit") };
+	static const TCHAR* const PunchKws[]   = { TEXT("punch"), TEXT("impact"), TEXT("kick"), TEXT("recoil") };
+	static const TCHAR* const FloatKws[]   = { TEXT("float"), TEXT("hover"), TEXT("levitate"), TEXT("bob"), TEXT("cloud"), TEXT("drift") };
+	static const TCHAR* const SwayKws[]    = { TEXT("sway"), TEXT("swing"), TEXT("rock"), TEXT("tilt") };
+	static const TCHAR* const PulseKws[]   = { TEXT("pulse"), TEXT("heart"), TEXT("beat"), TEXT("breath"), TEXT("glow"), TEXT("coin"), TEXT("loot"), TEXT("card") };
+	static const TCHAR* const ElasticKws[] = { TEXT("elastic"), TEXT("rubber"), TEXT("snap") };
+	static const TCHAR* const VinylKws[]   = { TEXT("vinyl"), TEXT("spin"), TEXT("twist") };
+	static const TCHAR* const ComicKws[]   = { TEXT("slam"), TEXT("comic"), TEXT("heavy") };
+	static const TCHAR* const Figure8Kws[] = { TEXT("figure8"), TEXT("figure-8"), TEXT("infinity"), TEXT("orbit"), TEXT("zero-g"), TEXT("zerog") };
+	static const TCHAR* const LaserKws[]   = { TEXT("laser"), TEXT("charge"), TEXT("hum") };
+	static const TCHAR* const AlertKws[]   = { TEXT("heartbeat"), TEXT("alert"), TEXT("urgent") };
+	static const TCHAR* const ChimeKws[]   = { TEXT("chime"), TEXT("pendulum"), TEXT("bell") };
+	static const TCHAR* const HoloKws[]    = { TEXT("holo"), TEXT("scan"), TEXT("cyber") };
+	static const TCHAR* const TrophyKws[]  = { TEXT("trophy"), TEXT("fanfare"), TEXT("win"), TEXT("victory") };
 
-	if (ContainsAny(FlagKws, UE_ARRAY_COUNT(FlagKws)))     { OrderedIndices.AddUnique(0); }
-	if (ContainsAny(JellyKws, UE_ARRAY_COUNT(JellyKws)))   { OrderedIndices.AddUnique(1); }
-	if (ContainsAny(BounceKws, UE_ARRAY_COUNT(BounceKws))) { OrderedIndices.AddUnique(2); }
-	if (ContainsAny(GlitchKws, UE_ARRAY_COUNT(GlitchKws))) { OrderedIndices.AddUnique(3); }
-	if (ContainsAny(ShakeKws, UE_ARRAY_COUNT(ShakeKws)))   { OrderedIndices.AddUnique(4); }
-	if (ContainsAny(PunchKws, UE_ARRAY_COUNT(PunchKws)))   { OrderedIndices.AddUnique(5); }
-	if (ContainsAny(FloatKws, UE_ARRAY_COUNT(FloatKws)))   { OrderedIndices.AddUnique(6); }
-	if (ContainsAny(SwayKws, UE_ARRAY_COUNT(SwayKws)))     { OrderedIndices.AddUnique(7); }
-	if (ContainsAny(PulseKws, UE_ARRAY_COUNT(PulseKws)))   { OrderedIndices.AddUnique(8); }
+	const bool bWantsRandomMix = Lower.Contains(TEXT("random"), ESearchCase::CaseSensitive);
+	if (!bWantsRandomMix)
+	{
+		if (ContainsAny(FlagKws, UE_ARRAY_COUNT(FlagKws)))       { OrderedIndices.AddUnique(0); }
+		if (ContainsAny(JellyKws, UE_ARRAY_COUNT(JellyKws)))     { OrderedIndices.AddUnique(1); }
+		if (ContainsAny(BounceKws, UE_ARRAY_COUNT(BounceKws)))   { OrderedIndices.AddUnique(2); }
+		if (ContainsAny(GlitchKws, UE_ARRAY_COUNT(GlitchKws)))   { OrderedIndices.AddUnique(3); }
+		if (ContainsAny(ShakeKws, UE_ARRAY_COUNT(ShakeKws)))     { OrderedIndices.AddUnique(4); }
+		if (ContainsAny(PunchKws, UE_ARRAY_COUNT(PunchKws)))     { OrderedIndices.AddUnique(5); }
+		if (ContainsAny(FloatKws, UE_ARRAY_COUNT(FloatKws)))     { OrderedIndices.AddUnique(6); }
+		if (ContainsAny(SwayKws, UE_ARRAY_COUNT(SwayKws)))       { OrderedIndices.AddUnique(7); }
+		if (ContainsAny(PulseKws, UE_ARRAY_COUNT(PulseKws)))     { OrderedIndices.AddUnique(8); }
+		if (ContainsAny(ElasticKws, UE_ARRAY_COUNT(ElasticKws))) { OrderedIndices.AddUnique(9); }
+		if (ContainsAny(VinylKws, UE_ARRAY_COUNT(VinylKws)))     { OrderedIndices.AddUnique(10); }
+		if (ContainsAny(ComicKws, UE_ARRAY_COUNT(ComicKws)))     { OrderedIndices.AddUnique(11); }
+		if (ContainsAny(Figure8Kws, UE_ARRAY_COUNT(Figure8Kws))) { OrderedIndices.AddUnique(12); }
+		if (ContainsAny(LaserKws, UE_ARRAY_COUNT(LaserKws)))     { OrderedIndices.AddUnique(13); }
+		if (ContainsAny(AlertKws, UE_ARRAY_COUNT(AlertKws)))     { OrderedIndices.AddUnique(14); }
+		if (ContainsAny(ChimeKws, UE_ARRAY_COUNT(ChimeKws)))     { OrderedIndices.AddUnique(15); }
+		if (ContainsAny(HoloKws, UE_ARRAY_COUNT(HoloKws)))       { OrderedIndices.AddUnique(16); }
+		if (ContainsAny(TrophyKws, UE_ARRAY_COUNT(TrophyKws)))   { OrderedIndices.AddUnique(17); }
+	}
 
+	static std::atomic<uint32> GLocalMotionGenCounter{ 0u };
+	const uint32 CallSeq = GLocalMotionGenCounter.fetch_add(1u, std::memory_order_relaxed) + 1u;
+	const uint64 Cycles = FPlatformTime::Cycles64();
 	const uint32 PromptHash = GetTypeHash(Lower);
+	const uint32 RunSalt = PromptHash
+		^ (CallSeq * 2654435761u)
+		^ static_cast<uint32>(Cycles & 0xFFFFFFFFu)
+		^ (static_cast<uint32>(Cycles >> 32) * 2246822519u)
+		^ static_cast<uint32>(FMath::Rand());
+	FRandomStream Rng(static_cast<int32>(RunSalt));
+
 	const int32 MatchedCount = OrderedIndices.Num();
-	const int32 StartOffset = static_cast<int32>(PromptHash % static_cast<uint32>(Archetypes.Num()));
+	if (MatchedCount > 1)
+	{
+		for (int32 i = MatchedCount - 1; i > 0; --i)
+		{
+			const int32 j = Rng.RandRange(0, i);
+			OrderedIndices.Swap(i, j);
+		}
+	}
+
+	TArray<int32> RemainingIndices;
+	RemainingIndices.Reserve(Archetypes.Num());
 	for (int32 i = 0; i < Archetypes.Num(); ++i)
 	{
-		OrderedIndices.AddUnique((StartOffset + i) % Archetypes.Num());
+		if (!OrderedIndices.Contains(i))
+		{
+			RemainingIndices.Add(i);
+		}
 	}
+	for (int32 i = RemainingIndices.Num() - 1; i > 0; --i)
+	{
+		const int32 j = Rng.RandRange(0, i);
+		RemainingIndices.Swap(i, j);
+	}
+	OrderedIndices.Append(RemainingIndices);
 
 	static const TCHAR* VariantTags[] = {
 		TEXT("Classic"),
@@ -2442,12 +2733,17 @@ void FUIForgePresetCatalog::GenerateLocalMotionPresets(const FString& UserPrompt
 		TEXT("Bold"),
 		TEXT("Velvet"),
 		TEXT("Snap"),
-		TEXT("Echo")
+		TEXT("Echo"),
+		TEXT("Crisp"),
+		TEXT("Lively"),
+		TEXT("Breezy"),
+		TEXT("Hyper")
 	};
-	static const float CycleScales[] = { 1.0f, 0.78f, 1.24f, 0.65f, 1.38f, 0.88f };
-	static const float AmpScales[]   = { 1.0f, 0.72f, 1.28f, 0.85f, 1.15f, 0.62f };
+	static const float CycleScales[] = { 1.0f, 0.78f, 1.24f, 0.65f, 1.38f, 0.88f, 1.12f, 0.72f };
+	static const float AmpScales[]   = { 1.0f, 0.74f, 1.26f, 0.86f, 1.16f, 0.66f, 1.34f, 0.92f };
 
-	const FString HashHex = FString::Printf(TEXT("%04x"), PromptHash & 0xFFFFu);
+	const FString SaltHex = FString::Printf(TEXT("%04x"), (RunSalt ^ (CallSeq * 7919u)) & 0xFFFFu);
+	const int32 TagStartOffset = Rng.RandRange(0, UE_ARRAY_COUNT(VariantTags) - 1);
 	TSet<FName> UsedIds;
 
 	OutPresets.Reserve(SafeCount);
@@ -2466,74 +2762,69 @@ void FUIForgePresetCatalog::GenerateLocalMotionPresets(const FString& UserPrompt
 			? Idx
 			: (Idx / OrderedIndices.Num());
 
-		const float CycleScale = CycleScales[(VariantIdx + (MatchedCount == 1 ? 0 : (Idx % 3))) % UE_ARRAY_COUNT(CycleScales)];
-		const float AmpScale = AmpScales[(VariantIdx + (Idx % 4)) % UE_ARRAY_COUNT(AmpScales)];
-		const float PhaseShift = 0.37f * static_cast<float>(Idx);
+		const float BaseCycleScale = CycleScales[Rng.RandRange(0, UE_ARRAY_COUNT(CycleScales) - 1)];
+		const float CycleScale = FMath::Clamp(BaseCycleScale * Rng.FRandRange(0.88f, 1.14f), 0.55f, 1.65f);
+		const float BaseAmpScale = AmpScales[Rng.RandRange(0, UE_ARRAY_COUNT(AmpScales) - 1)];
+		const float AmpScale = FMath::Clamp(BaseAmpScale * Rng.FRandRange(0.85f, 1.18f), 0.50f, 1.50f);
+		const float PhaseShift = Rng.FRandRange(0.0f, 3.14159f);
 
-		// Strict ASCII alphanumeric/underscore PresetId.
-		FString IdStr;
-		if (VariantIdx == 0 && Idx < 1)
-		{
-			IdStr = FString::Printf(TEXT("Local_%s_%s"), Arch.Slug, *HashHex);
-		}
-		else
-		{
-			IdStr = FString::Printf(TEXT("Local_%s_%s_%d"), Arch.Slug, *HashHex, Idx + 1);
-		}
+		// Strict ASCII alphanumeric/underscore PresetId with per-call salt so repeated clicks never collide.
+		FString IdStr = FString::Printf(TEXT("Local_%s_%s_%d"), Arch.Slug, *SaltHex, Idx + 1);
 		if (UsedIds.Contains(FName(*IdStr)))
 		{
-			IdStr = FString::Printf(TEXT("Local_%s_%s_%02d"), Arch.Slug, *HashHex, Idx + 10);
+			IdStr = FString::Printf(TEXT("Local_%s_%s_%02d"), Arch.Slug, *SaltHex, Idx + 10);
 		}
 
 		FUIForgeCustomMotionRecipe Recipe;
 		Recipe.PresetId = FName(*IdStr);
 		UsedIds.Add(Recipe.PresetId);
 
-		if (Idx == 0 && VariantIdx == 0)
-		{
-			Recipe.DisplayName = FString(Arch.BaseName).Left(64);
-		}
-		else
-		{
-			const TCHAR* Tag = VariantTags[Idx % UE_ARRAY_COUNT(VariantTags)];
-			Recipe.DisplayName = FString::Printf(TEXT("%s %s"), Tag, Arch.BaseName).Left(64);
-		}
+		const TCHAR* Tag = VariantTags[(TagStartOffset + Idx) % UE_ARRAY_COUNT(VariantTags)];
+		Recipe.DisplayName = (Idx == 0 && VariantIdx == 0 && (CallSeq % 3 == 1))
+			? FString(Arch.BaseName).Left(64)
+			: FString::Printf(TEXT("%s %s"), Tag, Arch.BaseName).Left(64);
 		Recipe.Description = FString(Arch.Desc).Left(256);
 		Recipe.Prompt = EffectivePrompt;
 		Recipe.CycleSec = FMath::Clamp(Arch.BaseCycleSec * CycleScale, 0.25f, 30.0f);
 
 		Recipe.Terms.Reserve(Arch.Terms.Num() + 1);
+		const float FreqJitter = Rng.FRandRange(-0.25f, 0.75f);
+		const bool bSwapSecondaryWave = (Rng.RandRange(0, 1) == 1);
 		for (int32 t = 0; t < Arch.Terms.Num(); ++t)
 		{
 			FUIForgeCustomMotionTerm Term = Arch.Terms[t];
-			// Slightly vary frequency/wave for repeated variants so each recipe feels distinct.
-			if (VariantIdx > 0 && t == 0)
+			if (t == 0 && (VariantIdx > 0 || Idx > 0 || (CallSeq > 1)))
 			{
-				Term.Freq = FMath::Clamp(Term.Freq + (VariantIdx % 2 == 0 ? 0.5f : 1.0f), 0.25f, 20.0f);
+				Term.Freq = FMath::Clamp(Term.Freq + FreqJitter, 0.25f, 20.0f);
 			}
-			else if (Idx > 0 && t == 1 && VariantIdx > 0)
+			else if (t == 1 && bSwapSecondaryWave && Term.Wave == EUIForgeMotionWave::Sin)
 			{
-				Term.Wave = (Term.Wave == EUIForgeMotionWave::Sin) ? EUIForgeMotionWave::Cos : Term.Wave;
+				Term.Wave = EUIForgeMotionWave::Cos;
 			}
 			Term.Amp = UIForgeHelpersPrivate::ClampTermAmpForChannel(Term.Channel, Term.Amp * AmpScale);
 			Term.Phase = FMath::Clamp(Term.Phase + PhaseShift * static_cast<float>((t % 2 == 0) ? 1 : -1), -100.0f, 100.0f);
 			Recipe.Terms.Add(Term);
 		}
 
-		// Add a tasteful secondary harmonic term on non-primary presets for extra personality.
-		if (Idx > 0 && Recipe.Terms.Num() < 32)
+		// Add a tasteful randomized secondary harmonic term for extra personality.
+		if (Recipe.Terms.Num() < 32 && (Idx > 0 || Rng.RandRange(0, 2) > 0))
 		{
-			if (Idx % 3 == 1)
+			const int32 HarmonicKind = Rng.RandRange(0, 3);
+			if (HarmonicKind == 0)
 			{
-				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::RotateDeg, EUIForgeMotionWave::Sin, 1.0f, 1.2f + 0.5f * static_cast<float>(Idx % 3), PhaseShift, 0.0f));
+				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::RotateDeg, EUIForgeMotionWave::Sin, Rng.FRandRange(0.75f, 2.0f), Rng.FRandRange(1.0f, 3.2f), PhaseShift, 0.0f));
 			}
-			else if (Idx % 3 == 2)
+			else if (HarmonicKind == 1)
 			{
-				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::ScaleX, EUIForgeMotionWave::Cos, 2.0f, 0.022f, PhaseShift * 0.5f, 0.0f));
+				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::ScaleX, EUIForgeMotionWave::Cos, Rng.FRandRange(1.0f, 2.5f), Rng.FRandRange(0.015f, 0.04f), PhaseShift * 0.5f, 0.0f));
+			}
+			else if (HarmonicKind == 2)
+			{
+				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::Opacity, EUIForgeMotionWave::Sin, Rng.FRandRange(0.75f, 2.0f), -Rng.FRandRange(0.05f, 0.14f), PhaseShift, 0.0f));
 			}
 			else
 			{
-				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::Opacity, EUIForgeMotionWave::Sin, 1.0f, -0.07f, PhaseShift, 0.0f));
+				Recipe.Terms.Add(MakeTerm(EUIForgeMotionChannel::TranslateY, EUIForgeMotionWave::Cos, Rng.FRandRange(0.75f, 1.75f), Rng.FRandRange(1.5f, 4.5f), PhaseShift, 0.0f));
 			}
 		}
 
@@ -2574,7 +2865,7 @@ bool FUIForgePresetCatalog::ApplyCustomMotionPresetToStyle(FUIForgeElementStyle&
 	}
 	if (!bReplaced)
 	{
-		UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, NewLayer);
+		return UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, NewLayer);
 	}
 	return true;
 }
@@ -2588,7 +2879,7 @@ FString FUIForgePresetCatalog::GetCustomOverlayPresetsFilePath()
 	return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UIForgeStudio"), TEXT("CustomOverlayPresets.json"));
 }
 
-bool FUIForgePresetCatalog::ParseCustomOverlayPresetsJson(const FString& JsonText, TArray<FUIForgeCustomOverlayPreset>& OutPresets, FString& OutError)
+bool FUIForgePresetCatalog::ParseCustomOverlayPresetsJson(const FString& JsonText, TArray<FUIForgeCustomOverlayPreset>& OutPresets, FString& OutError, bool bAllowEmpty, bool bValidateMaterialAsset)
 {
 	OutPresets.Reset();
 	constexpr int32 MaxCustomOverlayJsonChars = 1024 * 1024;
@@ -2638,6 +2929,10 @@ bool FUIForgePresetCatalog::ParseCustomOverlayPresetsJson(const FString& JsonTex
 
 	if (CandidateObjects.Num() == 0)
 	{
+		if (bAllowEmpty)
+		{
+			return true;
+		}
 		OutError = TEXT("No overlay preset objects found in JSON.");
 		return false;
 	}
@@ -2652,7 +2947,7 @@ bool FUIForgePresetCatalog::ParseCustomOverlayPresetsJson(const FString& JsonTex
 		}
 		FUIForgeCustomOverlayPreset Preset;
 		FString PresetErr;
-		if (!UIForgeHelpersPrivate::ParseSingleOverlayPreset(CandidateObjects[Idx]->AsObject(), Preset, PresetErr))
+		if (!UIForgeHelpersPrivate::ParseSingleOverlayPreset(CandidateObjects[Idx]->AsObject(), Preset, PresetErr, bValidateMaterialAsset))
 		{
 			OutError = FString::Printf(TEXT("Preset[%d]: %s"), Idx, *PresetErr);
 			return false;
@@ -2711,7 +3006,7 @@ bool FUIForgePresetCatalog::LoadCustomOverlayPresets(TArray<FUIForgeCustomOverla
 	}
 
 	FString ParseErr;
-	return ParseCustomOverlayPresetsJson(JsonText, OutPresets, ParseErr);
+	return ParseCustomOverlayPresetsJson(JsonText, OutPresets, ParseErr, /*bAllowEmpty=*/true, /*bValidateMaterialAsset=*/false);
 }
 
 bool FUIForgePresetCatalog::SaveCustomOverlayPresets(const TArray<FUIForgeCustomOverlayPreset>& Presets, FString& OutError)
@@ -2843,12 +3138,13 @@ FString FUIForgePresetCatalog::BuildOverlayAgentPrompt(const FString& UserPrompt
 		TEXT("      \"prompt\": \"%s\",\n")
 		TEXT("      \"material_path\": \"/UIForgeStudio/Materials/Overlays/M_UIF_AuraGlow.M_UIF_AuraGlow\",\n")
 		TEXT("      \"color\": { \"r\": 1.0, \"g\": 0.82, \"b\": 0.35, \"a\": 1.0 },\n")
-		TEXT("      \"padding\": { \"x\": 28.0, \"y\": 28.0 },\n")
+		TEXT("      \"padding\": { \"x\": -12, \"y\": -12 },\n")
 		TEXT("      \"speed\": 1.0,\n")
 		TEXT("      \"intensity\": 1.15,\n")
 		TEXT("      \"opacity\": 0.85,\n")
 		TEXT("      \"scale\": 1.0,\n")
 		TEXT("      \"feather\": 0.45,\n")
+		TEXT("      \"corner_radius\": 0.18,\n")
 		TEXT("      \"z_offset\": -1\n")
 		TEXT("    }\n")
 		TEXT("  ]\n")
@@ -2867,9 +3163,10 @@ FString FUIForgePresetCatalog::BuildOverlayAgentPrompt(const FString& UserPrompt
 		TEXT("- /UIForgeStudio/Materials/Overlays/M_UIF_CheckerWipe.M_UIF_CheckerWipe (arcade checkerboard sweep, z_offset 1)\n\n")
 		TEXT("Ranges:\n")
 		TEXT("- color: RGBA floats (RGB [0..10], A [0..1])\n")
-		TEXT("- padding: {x,y} in [0..512] px\n")
+		TEXT("- padding: {x,y} in [-256..512] px (negative = shrink inward to hug transparent PNG borders, positive = expand outward)\n")
+		TEXT("- corner_radius: [0.0..0.5] (aspect-corrected rounded-rectangle / pill cutout mask; 0.0 = sharp rectangle, 0.5 = pill/circle)\n")
 		TEXT("- speed: [0..8], intensity: [0..5], opacity: [0..1], scale: [0.1..8], feather: [0..1], z_offset: [-10..10]\n")
-		TEXT("- Submit directly via POST http://127.0.0.1:19880/uiforge/v1/presets/overlay"),
+		TEXT("- Submit directly via POST http://127.0.0.1:19880/uiforge/v1/presets/overlay or MCP tool uiforge_add_overlay_presets"),
 		SafeCount,
 		*SafeReq,
 		*SafeReq.Replace(TEXT("\""), TEXT("'")));
@@ -2903,34 +3200,62 @@ void FUIForgePresetCatalog::GenerateLocalOverlayPresets(const FString& UserPromp
 	};
 
 	static const FColorTheme ColorThemes[] = {
-		{ TEXT("Gold"),    FLinearColor(1.00f, 0.82f, 0.28f, 1.0f), FLinearColor(1.00f, 0.94f, 0.62f, 1.0f) }, // 0: gold/holy/sun
-		{ TEXT("Fire"),    FLinearColor(1.00f, 0.36f, 0.10f, 1.0f), FLinearColor(1.00f, 0.68f, 0.18f, 1.0f) }, // 1: fire/ember/flame
-		{ TEXT("Frost"),   FLinearColor(0.58f, 0.88f, 1.00f, 1.0f), FLinearColor(0.86f, 0.96f, 1.00f, 1.0f) }, // 2: ice/frost/snow/blizzard
-		{ TEXT("Cyber"),   FLinearColor(0.10f, 0.92f, 1.00f, 1.0f), FLinearColor(0.32f, 1.00f, 0.86f, 1.0f) }, // 3: cyber/neon/cyan
-		{ TEXT("Crimson"), FLinearColor(0.95f, 0.16f, 0.22f, 1.0f), FLinearColor(1.00f, 0.42f, 0.36f, 1.0f) }, // 4: crimson/blood/rage
-		{ TEXT("Emerald"), FLinearColor(0.22f, 0.92f, 0.44f, 1.0f), FLinearColor(0.60f, 1.00f, 0.40f, 1.0f) }, // 5: poison/emerald/green
-		{ TEXT("Mythic"),  FLinearColor(0.70f, 0.32f, 1.00f, 1.0f), FLinearColor(0.92f, 0.56f, 1.00f, 1.0f) }, // 6: mythic/void/purple/arcane
-		{ TEXT("Silver"),  FLinearColor(0.94f, 0.96f, 1.00f, 1.0f), FLinearColor(0.76f, 0.82f, 0.92f, 1.0f) }  // 7: white/silver
+		{ TEXT("Gold"),           FLinearColor(1.00f, 0.82f, 0.28f, 1.0f), FLinearColor(1.00f, 0.94f, 0.62f, 1.0f) }, // 0: gold/holy/sun
+		{ TEXT("Fire"),           FLinearColor(1.00f, 0.36f, 0.10f, 1.0f), FLinearColor(1.00f, 0.68f, 0.18f, 1.0f) }, // 1: fire/ember/flame
+		{ TEXT("Frost"),          FLinearColor(0.58f, 0.88f, 1.00f, 1.0f), FLinearColor(0.86f, 0.96f, 1.00f, 1.0f) }, // 2: ice/frost/snow/blizzard
+		{ TEXT("Cyber"),          FLinearColor(0.10f, 0.92f, 1.00f, 1.0f), FLinearColor(0.32f, 1.00f, 0.86f, 1.0f) }, // 3: cyber/neon/cyan
+		{ TEXT("Crimson"),        FLinearColor(0.95f, 0.16f, 0.22f, 1.0f), FLinearColor(1.00f, 0.42f, 0.36f, 1.0f) }, // 4: crimson/blood/rage
+		{ TEXT("Emerald"),        FLinearColor(0.22f, 0.92f, 0.44f, 1.0f), FLinearColor(0.60f, 1.00f, 0.40f, 1.0f) }, // 5: poison/emerald/green
+		{ TEXT("Mythic"),         FLinearColor(0.70f, 0.32f, 1.00f, 1.0f), FLinearColor(0.92f, 0.56f, 1.00f, 1.0f) }, // 6: mythic/void/purple/arcane
+		{ TEXT("Silver"),         FLinearColor(0.94f, 0.96f, 1.00f, 1.0f), FLinearColor(0.76f, 0.82f, 0.92f, 1.0f) }, // 7: white/silver
+		{ TEXT("SunsetCoral"),    FLinearColor(1.00f, 0.42f, 0.35f, 1.0f), FLinearColor(1.00f, 0.68f, 0.46f, 1.0f) }, // 8: sunset/coral/peach
+		{ TEXT("CyberMagenta"),   FLinearColor(0.98f, 0.16f, 0.78f, 1.0f), FLinearColor(1.00f, 0.50f, 0.92f, 1.0f) }, // 9: magenta/fuchsia/synth
+		{ TEXT("ToxicLime"),      FLinearColor(0.58f, 1.00f, 0.14f, 1.0f), FLinearColor(0.82f, 1.00f, 0.44f, 1.0f) }, // 10: toxic/lime/volt
+		{ TEXT("MidnightIndigo"), FLinearColor(0.26f, 0.32f, 0.98f, 1.0f), FLinearColor(0.50f, 0.58f, 1.00f, 1.0f) }, // 11: midnight/indigo/navy
+		{ TEXT("ObsidianBrass"),  FLinearColor(0.86f, 0.65f, 0.28f, 1.0f), FLinearColor(0.66f, 0.48f, 0.24f, 1.0f) }, // 12: obsidian/brass/bronze
+		{ TEXT("SakuraPink"),     FLinearColor(1.00f, 0.56f, 0.76f, 1.0f), FLinearColor(1.00f, 0.78f, 0.88f, 1.0f) }, // 13: sakura/pink/blossom
+		{ TEXT("LavaEmber"),      FLinearColor(1.00f, 0.24f, 0.06f, 1.0f), FLinearColor(1.00f, 0.54f, 0.12f, 1.0f) }, // 14: lava/magma/volcano
+		{ TEXT("OceanTeal"),      FLinearColor(0.06f, 0.78f, 0.76f, 1.0f), FLinearColor(0.34f, 0.94f, 0.92f, 1.0f) }  // 15: ocean/teal/aqua
 	};
 
-	static const TCHAR* const GoldKws[]    = { TEXT("gold"), TEXT("holy"), TEXT("sun"), TEXT("solar"), TEXT("divine"), TEXT("royal") };
-	static const TCHAR* const FireKws[]    = { TEXT("fire"), TEXT("ember"), TEXT("flame"), TEXT("lava"), TEXT("magma"), TEXT("inferno"), TEXT("burn") };
-	static const TCHAR* const IceKws[]     = { TEXT("ice"), TEXT("frost"), TEXT("snow"), TEXT("blizzard"), TEXT("frozen"), TEXT("cryo"), TEXT("chill") };
-	static const TCHAR* const CyberKws[]   = { TEXT("cyber"), TEXT("neon"), TEXT("cyan"), TEXT("electric"), TEXT("laser"), TEXT("holo") };
-	static const TCHAR* const CrimsonKws[] = { TEXT("crimson"), TEXT("blood"), TEXT("rage"), TEXT("ruby"), TEXT("red"), TEXT("danger") };
-	static const TCHAR* const PoisonKws[]  = { TEXT("poison"), TEXT("emerald"), TEXT("green"), TEXT("acid"), TEXT("toxic"), TEXT("nature"), TEXT("venom") };
-	static const TCHAR* const MythicKws[]  = { TEXT("mythic"), TEXT("void"), TEXT("purple"), TEXT("arcane"), TEXT("violet"), TEXT("cosmic"), TEXT("shadow") };
-	static const TCHAR* const SilverKws[]  = { TEXT("white"), TEXT("silver"), TEXT("pearl"), TEXT("moon"), TEXT("ghost"), TEXT("diamond") };
+	static const TCHAR* const GoldKws[]     = { TEXT("gold"), TEXT("holy"), TEXT("sun"), TEXT("solar"), TEXT("divine"), TEXT("royal") };
+	static const TCHAR* const FireKws[]     = { TEXT("fire"), TEXT("ember"), TEXT("flame"), TEXT("inferno"), TEXT("burn") };
+	static const TCHAR* const IceKws[]      = { TEXT("ice"), TEXT("frost"), TEXT("snow"), TEXT("blizzard"), TEXT("frozen"), TEXT("cryo"), TEXT("chill") };
+	static const TCHAR* const CyberKws[]    = { TEXT("cyber"), TEXT("neon"), TEXT("cyan"), TEXT("electric"), TEXT("laser"), TEXT("holo") };
+	static const TCHAR* const CrimsonKws[]  = { TEXT("crimson"), TEXT("blood"), TEXT("rage"), TEXT("ruby"), TEXT("red"), TEXT("danger") };
+	static const TCHAR* const PoisonKws[]   = { TEXT("poison"), TEXT("emerald"), TEXT("green"), TEXT("nature"), TEXT("venom") };
+	static const TCHAR* const MythicKws[]   = { TEXT("mythic"), TEXT("void"), TEXT("purple"), TEXT("arcane"), TEXT("violet"), TEXT("cosmic"), TEXT("shadow") };
+	static const TCHAR* const SilverKws[]   = { TEXT("white"), TEXT("silver"), TEXT("pearl"), TEXT("moon"), TEXT("ghost"), TEXT("diamond") };
+	static const TCHAR* const CoralKws[]    = { TEXT("coral"), TEXT("sunset"), TEXT("peach"), TEXT("warm") };
+	static const TCHAR* const MagentaKws[]  = { TEXT("magenta"), TEXT("fuchsia"), TEXT("synthwave"), TEXT("vapor") };
+	static const TCHAR* const LimeKws[]     = { TEXT("toxic"), TEXT("lime"), TEXT("acid"), TEXT("volt") };
+	static const TCHAR* const IndigoKws[]   = { TEXT("indigo"), TEXT("midnight"), TEXT("navy"), TEXT("night") };
+	static const TCHAR* const BrassKws[]    = { TEXT("brass"), TEXT("bronze"), TEXT("obsidian"), TEXT("steampunk") };
+	static const TCHAR* const SakuraKws[]   = { TEXT("sakura"), TEXT("pink"), TEXT("blossom"), TEXT("rose"), TEXT("pastel") };
+	static const TCHAR* const LavaKws[]     = { TEXT("lava"), TEXT("magma"), TEXT("volcano"), TEXT("molten") };
+	static const TCHAR* const TealKws[]     = { TEXT("teal"), TEXT("ocean"), TEXT("aqua"), TEXT("sea"), TEXT("lagoon") };
 
 	TArray<int32> MatchedColors;
-	if (ContainsAny(GoldKws, UE_ARRAY_COUNT(GoldKws)))       { MatchedColors.AddUnique(0); }
-	if (ContainsAny(FireKws, UE_ARRAY_COUNT(FireKws)))       { MatchedColors.AddUnique(1); }
-	if (ContainsAny(IceKws, UE_ARRAY_COUNT(IceKws)))         { MatchedColors.AddUnique(2); }
-	if (ContainsAny(CyberKws, UE_ARRAY_COUNT(CyberKws)))     { MatchedColors.AddUnique(3); }
-	if (ContainsAny(CrimsonKws, UE_ARRAY_COUNT(CrimsonKws))) { MatchedColors.AddUnique(4); }
-	if (ContainsAny(PoisonKws, UE_ARRAY_COUNT(PoisonKws)))   { MatchedColors.AddUnique(5); }
-	if (ContainsAny(MythicKws, UE_ARRAY_COUNT(MythicKws)))   { MatchedColors.AddUnique(6); }
-	if (ContainsAny(SilverKws, UE_ARRAY_COUNT(SilverKws)))   { MatchedColors.AddUnique(7); }
+	const bool bWantsRandomMix = Lower.Contains(TEXT("random"), ESearchCase::CaseSensitive);
+	if (!bWantsRandomMix)
+	{
+		if (ContainsAny(GoldKws, UE_ARRAY_COUNT(GoldKws)))       { MatchedColors.AddUnique(0); }
+		if (ContainsAny(FireKws, UE_ARRAY_COUNT(FireKws)))       { MatchedColors.AddUnique(1); }
+		if (ContainsAny(IceKws, UE_ARRAY_COUNT(IceKws)))         { MatchedColors.AddUnique(2); }
+		if (ContainsAny(CyberKws, UE_ARRAY_COUNT(CyberKws)))     { MatchedColors.AddUnique(3); }
+		if (ContainsAny(CrimsonKws, UE_ARRAY_COUNT(CrimsonKws))) { MatchedColors.AddUnique(4); }
+		if (ContainsAny(PoisonKws, UE_ARRAY_COUNT(PoisonKws)))   { MatchedColors.AddUnique(5); }
+		if (ContainsAny(MythicKws, UE_ARRAY_COUNT(MythicKws)))   { MatchedColors.AddUnique(6); }
+		if (ContainsAny(SilverKws, UE_ARRAY_COUNT(SilverKws)))   { MatchedColors.AddUnique(7); }
+		if (ContainsAny(CoralKws, UE_ARRAY_COUNT(CoralKws)))     { MatchedColors.AddUnique(8); }
+		if (ContainsAny(MagentaKws, UE_ARRAY_COUNT(MagentaKws))) { MatchedColors.AddUnique(9); }
+		if (ContainsAny(LimeKws, UE_ARRAY_COUNT(LimeKws)))       { MatchedColors.AddUnique(10); }
+		if (ContainsAny(IndigoKws, UE_ARRAY_COUNT(IndigoKws)))   { MatchedColors.AddUnique(11); }
+		if (ContainsAny(BrassKws, UE_ARRAY_COUNT(BrassKws)))     { MatchedColors.AddUnique(12); }
+		if (ContainsAny(SakuraKws, UE_ARRAY_COUNT(SakuraKws)))   { MatchedColors.AddUnique(13); }
+		if (ContainsAny(LavaKws, UE_ARRAY_COUNT(LavaKws)))       { MatchedColors.AddUnique(14); }
+		if (ContainsAny(TealKws, UE_ARRAY_COUNT(TealKws)))       { MatchedColors.AddUnique(15); }
+	}
 
 	struct FShaderArchetype
 	{
@@ -2974,22 +3299,43 @@ void FUIForgePresetCatalog::GenerateLocalOverlayPresets(const FString& UserPromp
 	static const TCHAR* const AuraKws[]     = { TEXT("aura"), TEXT("glow"), TEXT("halo"), TEXT("radiant"), TEXT("rim") };
 
 	TArray<int32> OrderedShaders;
-	if (ContainsAny(RaysKws, UE_ARRAY_COUNT(RaysKws)))         { OrderedShaders.AddUnique(0); }
-	if (ContainsAny(PartKws, UE_ARRAY_COUNT(PartKws)))         { OrderedShaders.AddUnique(1); }
-	if (ContainsAny(SweepKws, UE_ARRAY_COUNT(SweepKws)))       { OrderedShaders.AddUnique(2); }
-	if (ContainsAny(RingKws, UE_ARRAY_COUNT(RingKws)))         { OrderedShaders.AddUnique(3); }
-	if (ContainsAny(RadialKws, UE_ARRAY_COUNT(RadialKws)))     { OrderedShaders.AddUnique(4); }
-	if (ContainsAny(BlindKws, UE_ARRAY_COUNT(BlindKws)))       { OrderedShaders.AddUnique(5); }
-	if (ContainsAny(WaveKws, UE_ARRAY_COUNT(WaveKws)))         { OrderedShaders.AddUnique(6); }
-	if (ContainsAny(HalftoneKws, UE_ARRAY_COUNT(HalftoneKws))) { OrderedShaders.AddUnique(7); }
-	if (ContainsAny(HexKws, UE_ARRAY_COUNT(HexKws)))           { OrderedShaders.AddUnique(8); }
-	if (ContainsAny(CheckerKws, UE_ARRAY_COUNT(CheckerKws)))   { OrderedShaders.AddUnique(9); }
-	if (ContainsAny(AuraKws, UE_ARRAY_COUNT(AuraKws)))         { OrderedShaders.AddUnique(10); }
+	if (!bWantsRandomMix)
+	{
+		if (ContainsAny(RaysKws, UE_ARRAY_COUNT(RaysKws)))         { OrderedShaders.AddUnique(0); }
+		if (ContainsAny(PartKws, UE_ARRAY_COUNT(PartKws)))         { OrderedShaders.AddUnique(1); }
+		if (ContainsAny(SweepKws, UE_ARRAY_COUNT(SweepKws)))       { OrderedShaders.AddUnique(2); }
+		if (ContainsAny(RingKws, UE_ARRAY_COUNT(RingKws)))         { OrderedShaders.AddUnique(3); }
+		if (ContainsAny(RadialKws, UE_ARRAY_COUNT(RadialKws)))     { OrderedShaders.AddUnique(4); }
+		if (ContainsAny(BlindKws, UE_ARRAY_COUNT(BlindKws)))       { OrderedShaders.AddUnique(5); }
+		if (ContainsAny(WaveKws, UE_ARRAY_COUNT(WaveKws)))         { OrderedShaders.AddUnique(6); }
+		if (ContainsAny(HalftoneKws, UE_ARRAY_COUNT(HalftoneKws))) { OrderedShaders.AddUnique(7); }
+		if (ContainsAny(HexKws, UE_ARRAY_COUNT(HexKws)))           { OrderedShaders.AddUnique(8); }
+		if (ContainsAny(CheckerKws, UE_ARRAY_COUNT(CheckerKws)))   { OrderedShaders.AddUnique(9); }
+		if (ContainsAny(AuraKws, UE_ARRAY_COUNT(AuraKws)))         { OrderedShaders.AddUnique(10); }
+	}
 
+	static std::atomic<uint32> GLocalOverlayGenCounter{ 0u };
+	const uint32 CallSeq = GLocalOverlayGenCounter.fetch_add(1u, std::memory_order_relaxed) + 1u;
+	const uint64 Cycles = FPlatformTime::Cycles64();
 	const uint32 PromptHash = GetTypeHash(Lower);
-	const int32 MatchedShaderCount = OrderedShaders.Num();
+	const uint32 RunSalt = PromptHash
+		^ (CallSeq * 2654435761u)
+		^ static_cast<uint32>(Cycles & 0xFFFFFFFFu)
+		^ (static_cast<uint32>(Cycles >> 32) * 2246822519u)
+		^ static_cast<uint32>(FMath::Rand());
+	FRandomStream Rng(static_cast<int32>(RunSalt));
 
-	// Fallback if no color keyword matched: pick harmoniously from prompt hash (or shader cue).
+	const int32 MatchedShaderCount = OrderedShaders.Num();
+	if (MatchedShaderCount > 1)
+	{
+		for (int32 i = MatchedShaderCount - 1; i > 0; --i)
+		{
+			const int32 j = Rng.RandRange(0, i);
+			OrderedShaders.Swap(i, j);
+		}
+	}
+
+	// Fallback if no color keyword matched: pick varied random palettes (respecting strong shader cues first).
 	if (MatchedColors.Num() == 0)
 	{
 		if (OrderedShaders.Contains(1) && Lower.Contains(TEXT("blizzard")))
@@ -3000,17 +3346,56 @@ void FUIForgePresetCatalog::GenerateLocalOverlayPresets(const FString& UserPromp
 		{
 			MatchedColors.Add(3);
 		}
-		else
+
+		TArray<int32> ShuffledColors;
+		ShuffledColors.Reserve(UE_ARRAY_COUNT(ColorThemes));
+		for (int32 i = 0; i < UE_ARRAY_COUNT(ColorThemes); ++i)
 		{
-			MatchedColors.Add(static_cast<int32>(PromptHash % UE_ARRAY_COUNT(ColorThemes)));
+			ShuffledColors.Add(i);
+		}
+		for (int32 i = ShuffledColors.Num() - 1; i > 0; --i)
+		{
+			const int32 j = Rng.RandRange(0, i);
+			ShuffledColors.Swap(i, j);
+		}
+		for (int32 ColorIdx : ShuffledColors)
+		{
+			MatchedColors.AddUnique(ColorIdx);
+		}
+	}
+	else if (MatchedColors.Num() > 1)
+	{
+		for (int32 i = MatchedColors.Num() - 1; i > 0; --i)
+		{
+			const int32 j = Rng.RandRange(0, i);
+			MatchedColors.Swap(i, j);
 		}
 	}
 
-	const int32 StartShaderOffset = static_cast<int32>((PromptHash >> 4) % UE_ARRAY_COUNT(Shaders));
+	TArray<int32> RemainingShaders;
+	RemainingShaders.Reserve(UE_ARRAY_COUNT(Shaders));
 	for (int32 i = 0; i < UE_ARRAY_COUNT(Shaders); ++i)
 	{
-		OrderedShaders.AddUnique((StartShaderOffset + i) % UE_ARRAY_COUNT(Shaders));
+		if (!OrderedShaders.Contains(i))
+		{
+			RemainingShaders.Add(i);
+		}
 	}
+	for (int32 i = RemainingShaders.Num() - 1; i > 0; --i)
+	{
+		const int32 j = Rng.RandRange(0, i);
+		RemainingShaders.Swap(i, j);
+	}
+	OrderedShaders.Append(RemainingShaders);
+
+	static const TCHAR* const PillKws[]    = { TEXT("pill"), TEXT("circle"), TEXT("round"), TEXT("orb"), TEXT("capsule"), TEXT("oval") };
+	static const TCHAR* const CardKws[]    = { TEXT("card"), TEXT("badge"), TEXT("tooltip"), TEXT("button") };
+	static const TCHAR* const InwardKws[]  = { TEXT("inner"), TEXT("tight"), TEXT("inset"), TEXT("scan"), TEXT("wipe"), TEXT("frame") };
+	static const TCHAR* const OutwardKws[] = { TEXT("aura"), TEXT("rays"), TEXT("halo"), TEXT("snow"), TEXT("glow") };
+	const bool bRequestedPill    = !bWantsRandomMix && ContainsAny(PillKws, UE_ARRAY_COUNT(PillKws));
+	const bool bRequestedCard    = !bWantsRandomMix && ContainsAny(CardKws, UE_ARRAY_COUNT(CardKws));
+	const bool bRequestedInward  = !bWantsRandomMix && ContainsAny(InwardKws, UE_ARRAY_COUNT(InwardKws));
+	const bool bRequestedOutward = !bWantsRandomMix && ContainsAny(OutwardKws, UE_ARRAY_COUNT(OutwardKws));
 
 	static const TCHAR* VariantTags[] = {
 		TEXT("Classic"),
@@ -3018,16 +3403,21 @@ void FUIForgePresetCatalog::GenerateLocalOverlayPresets(const FString& UserPromp
 		TEXT("Soft"),
 		TEXT("Turbo"),
 		TEXT("Wide"),
-		TEXT("Subtle")
+		TEXT("Subtle"),
+		TEXT("Radiant"),
+		TEXT("Prism"),
+		TEXT("Pulse"),
+		TEXT("Luxe")
 	};
-	static const float SpeedScales[]     = { 1.00f, 1.35f, 0.72f, 1.65f, 0.85f, 0.58f };
-	static const float IntensityScales[] = { 1.00f, 1.30f, 0.80f, 1.20f, 1.10f, 0.70f };
-	static const float OpacityOffsets[]  = { 0.00f, 0.08f, -0.14f, 0.05f, -0.06f, -0.18f };
-	static const float PadScales[]       = { 1.00f, 1.15f, 1.35f, 0.85f, 1.50f, 1.00f };
-	static const float ScaleMults[]      = { 1.00f, 1.22f, 0.86f, 1.38f, 0.92f, 1.12f };
-	static const float FeatherOffsets[]  = { 0.00f, -0.08f, 0.14f, -0.05f, 0.10f, 0.18f };
+	static const float SpeedScales[]     = { 1.00f, 1.35f, 0.72f, 1.65f, 0.85f, 0.58f, 1.20f, 0.92f };
+	static const float IntensityScales[] = { 1.00f, 1.30f, 0.80f, 1.20f, 1.10f, 0.70f, 1.40f, 0.90f };
+	static const float OpacityOffsets[]  = { 0.00f, 0.08f, -0.14f, 0.05f, -0.06f, -0.18f, 0.10f, -0.04f };
+	static const float PadScales[]       = { 1.00f, 1.15f, 1.35f, 0.85f, 1.50f, 1.00f, 0.70f, 1.25f };
+	static const float ScaleMults[]      = { 1.00f, 1.22f, 0.86f, 1.38f, 0.92f, 1.12f, 1.50f, 0.78f };
+	static const float FeatherOffsets[]  = { 0.00f, -0.08f, 0.14f, -0.05f, 0.10f, 0.18f, -0.12f, 0.06f };
 
-	const FString HashHex = FString::Printf(TEXT("%04x"), PromptHash & 0xFFFFu);
+	const FString SaltHex = FString::Printf(TEXT("%04x"), (RunSalt ^ (CallSeq * 7919u)) & 0xFFFFu);
+	const int32 TagStartOffset = Rng.RandRange(0, UE_ARRAY_COUNT(VariantTags) - 1);
 	TSet<FName> UsedIds;
 
 	OutPresets.Reserve(SafeCount);
@@ -3039,41 +3429,94 @@ void FUIForgePresetCatalog::GenerateLocalOverlayPresets(const FString& UserPromp
 		const FShaderArchetype& Shader = Shaders[ShaderIdx];
 
 		const FColorTheme& CTheme = ColorThemes[MatchedColors[Idx % MatchedColors.Num()]];
-		const float BlendFactor = (Idx == 0) ? 0.0f : ((Idx % 3 == 1) ? 0.35f : ((Idx % 3 == 2) ? 0.65f : 0.20f));
+		const float BlendFactor = Rng.FRandRange(0.0f, 0.85f);
 		FLinearColor VariantColor = FMath::Lerp(CTheme.Primary, CTheme.Secondary, BlendFactor);
-		VariantColor.R = FMath::Clamp(VariantColor.R, 0.0f, 1.0f);
-		VariantColor.G = FMath::Clamp(VariantColor.G, 0.0f, 1.0f);
-		VariantColor.B = FMath::Clamp(VariantColor.B, 0.0f, 1.0f);
+		VariantColor.R = FMath::Clamp(VariantColor.R + Rng.FRandRange(-0.06f, 0.06f), 0.0f, 1.0f);
+		VariantColor.G = FMath::Clamp(VariantColor.G + Rng.FRandRange(-0.06f, 0.06f), 0.0f, 1.0f);
+		VariantColor.B = FMath::Clamp(VariantColor.B + Rng.FRandRange(-0.06f, 0.06f), 0.0f, 1.0f);
 		VariantColor.A = 1.0f;
 
-		const int32 VarIdx = Idx % UE_ARRAY_COUNT(VariantTags);
-		FString IdStr = (Idx == 0)
-			? FString::Printf(TEXT("LocalOvl_%s_%s_%s"), CTheme.Label, Shader.Slug, *HashHex)
-			: FString::Printf(TEXT("LocalOvl_%s_%s_%s_%d"), CTheme.Label, Shader.Slug, *HashHex, Idx + 1);
+		const int32 VarIdx = Rng.RandRange(0, UE_ARRAY_COUNT(SpeedScales) - 1);
+		const TCHAR* VarTag = VariantTags[(TagStartOffset + Idx) % UE_ARRAY_COUNT(VariantTags)];
+		FString IdStr = FString::Printf(TEXT("LocalOvl_%s_%s_%s_%d"), CTheme.Label, Shader.Slug, *SaltHex, Idx + 1);
 		if (UsedIds.Contains(FName(*IdStr)))
 		{
-			IdStr = FString::Printf(TEXT("LocalOvl_%s_%s_%02d"), CTheme.Label, Shader.Slug, Idx + 10);
+			IdStr = FString::Printf(TEXT("LocalOvl_%s_%s_%s_%02d"), CTheme.Label, Shader.Slug, *SaltHex, Idx + 10);
 		}
 
 		FUIForgeCustomOverlayPreset Preset;
 		Preset.PresetId = FName(*IdStr);
 		UsedIds.Add(Preset.PresetId);
 
-		Preset.DisplayName = (Idx == 0)
+		Preset.DisplayName = (Idx == 0 && (CallSeq % 3 == 1))
 			? FString::Printf(TEXT("%s %s"), CTheme.Label, Shader.BaseName).Left(64)
-			: FString::Printf(TEXT("%s %s %s"), VariantTags[VarIdx], CTheme.Label, Shader.BaseName).Left(64);
+			: FString::Printf(TEXT("%s %s %s"), VarTag, CTheme.Label, Shader.BaseName).Left(64);
 		Preset.Description = FString::Printf(TEXT("%s (%s palette)"), Shader.Desc, CTheme.Label).Left(256);
 		Preset.Prompt = EffectivePrompt;
 		Preset.MaterialPath = Shader.MatPath;
 		Preset.Color = VariantColor;
-		Preset.Padding = FVector2D(
-			FMath::Clamp(Shader.BasePadding.X * PadScales[VarIdx], 0.0f, 512.0f),
-			FMath::Clamp(Shader.BasePadding.Y * PadScales[VarIdx], 0.0f, 512.0f));
-		Preset.Speed = FMath::Clamp(Shader.BaseSpeed * SpeedScales[VarIdx], 0.0f, 8.0f);
-		Preset.Intensity = FMath::Clamp(Shader.BaseIntensity * IntensityScales[VarIdx], 0.0f, 5.0f);
-		Preset.Opacity = FMath::Clamp(Shader.BaseOpacity + OpacityOffsets[VarIdx], 0.15f, 1.0f);
-		Preset.Scale = FMath::Clamp(Shader.BaseScale * ScaleMults[VarIdx], 0.1f, 8.0f);
-		Preset.Feather = FMath::Clamp(Shader.BaseFeather + FeatherOffsets[VarIdx], 0.0f, 1.0f);
+
+		// Smart inward/outward padding and rounded/pill CornerRadius driven by prompt cues or random mix.
+		if (bWantsRandomMix)
+		{
+			const bool bUseInward = (Shader.ZOffset > 0 && ((Idx + Rng.RandRange(0, 1)) % 2 == 0));
+			const float PadXY = bUseInward ? Rng.FRandRange(-12.0f, -4.0f) : Rng.FRandRange(10.0f, 24.0f);
+			Preset.Padding = FVector2D(FMath::RoundToFloat(PadXY), FMath::RoundToFloat(PadXY));
+
+			const int32 ShapeRoll = (Idx + Rng.RandRange(0, 2)) % 3;
+			if (ShapeRoll == 0)
+			{
+				Preset.CornerRadius = 0.0f;
+			}
+			else if (ShapeRoll == 1)
+			{
+				Preset.CornerRadius = Rng.FRandRange(0.12f, 0.22f);
+			}
+			else
+			{
+				Preset.CornerRadius = Rng.FRandRange(0.36f, 0.45f);
+			}
+		}
+		else
+		{
+			if (bRequestedInward)
+			{
+				const float InPad = FMath::RoundToFloat(Rng.FRandRange(-10.0f, -4.0f));
+				Preset.Padding = FVector2D(InPad, InPad);
+			}
+			else if (bRequestedOutward)
+			{
+				const float OutPad = FMath::RoundToFloat(Rng.FRandRange(12.0f, 24.0f));
+				Preset.Padding = FVector2D(OutPad, OutPad);
+			}
+			else
+			{
+				const float PadFactor = PadScales[VarIdx] * Rng.FRandRange(0.85f, 1.15f);
+				Preset.Padding = FVector2D(
+					FMath::Clamp(Shader.BasePadding.X * PadFactor, -256.0f, 512.0f),
+					FMath::Clamp(Shader.BasePadding.Y * PadFactor, -256.0f, 512.0f));
+			}
+
+			if (bRequestedPill)
+			{
+				Preset.CornerRadius = Rng.FRandRange(0.40f, 0.48f);
+			}
+			else if (bRequestedCard)
+			{
+				Preset.CornerRadius = Rng.FRandRange(0.12f, 0.22f);
+			}
+			else
+			{
+				Preset.CornerRadius = (Shader.ZOffset > 0 && Rng.RandRange(0, 2) == 0) ? Rng.FRandRange(0.10f, 0.22f) : 0.0f;
+			}
+		}
+
+		Preset.Speed = FMath::Clamp(Shader.BaseSpeed * SpeedScales[VarIdx] * Rng.FRandRange(0.88f, 1.14f), 0.0f, 8.0f);
+		Preset.Intensity = FMath::Clamp(Shader.BaseIntensity * IntensityScales[VarIdx] * Rng.FRandRange(0.88f, 1.14f), 0.0f, 5.0f);
+		Preset.Opacity = FMath::Clamp(Shader.BaseOpacity + OpacityOffsets[VarIdx] + Rng.FRandRange(-0.05f, 0.05f), 0.15f, 1.0f);
+		Preset.Scale = FMath::Clamp(Shader.BaseScale * ScaleMults[VarIdx] * Rng.FRandRange(0.90f, 1.12f), 0.1f, 8.0f);
+		Preset.Feather = FMath::Clamp(Shader.BaseFeather + FeatherOffsets[VarIdx] + Rng.FRandRange(-0.04f, 0.04f), 0.0f, 1.0f);
+		Preset.CornerRadius = FMath::Clamp(Preset.CornerRadius, 0.0f, 0.5f);
 		Preset.ZOffset = FMath::Clamp(Shader.ZOffset, -10, 10);
 
 		OutPresets.Add(MoveTemp(Preset));
@@ -3108,15 +3551,15 @@ bool FUIForgePresetCatalog::ApplyCustomOverlayPresetToStyle(FUIForgeElementStyle
 	Layer.ZOffset = FMath::Clamp(Preset.ZOffset, -10, 10);
 	Layer.bIsOverlayEffect = true;
 	Layer.OverlayPadding = FVector2D(
-		UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Padding.X, 24.0f, 0.0f, 512.0f),
-		UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Padding.Y, 24.0f, 0.0f, 512.0f));
-	Layer.OverlayScale = UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Scale, 1.0f, 0.1f, 8.0f);
+		UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Padding.X, 24.0f, -256.0f, 512.0f),
+		UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Padding.Y, 24.0f, -256.0f, 512.0f));
+	Layer.OverlayScale = UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Scale, 1.0f, 0.05f, 16.0f);
 	Layer.OverlayFeather = UIForgeHelpersPrivate::ClampFiniteFloat(Preset.Feather, 0.35f, 0.0f, 1.0f);
+	Layer.OverlayCornerRadius = UIForgeHelpersPrivate::ClampFiniteFloat(Preset.CornerRadius, 0.0f, 0.0f, 0.5f);
 	Layer.OverlayColor = Preset.Color;
 
 	Style.bEnableMaterialAnimation = true;
-	UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
-	return true;
+	return UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
 }
 
 void FUIForgePresetCatalog::ListUIProjects(TArray<FUIForgeProjectInfo>& OutProjects)
@@ -3793,6 +4236,52 @@ FString FUIForgePresetCatalog::GenreToString(EUIForgeGenrePack Genre)
 	case EUIForgeGenrePack::General:
 	default:                               return TEXT("GENERAL");
 	}
+}
+
+FString FUIForgePresetCatalog::GenrePackToEnumString(EUIForgeGenrePack Genre)
+{
+	switch (Genre)
+	{
+	case EUIForgeGenrePack::ActionRPG:     return TEXT("ActionRPG");
+	case EUIForgeGenrePack::ArcadeBrawler: return TEXT("ArcadeBrawler");
+	case EUIForgeGenrePack::CozyInventory: return TEXT("CozyInventory");
+	case EUIForgeGenrePack::SciFiHUD:      return TEXT("SciFiHUD");
+	case EUIForgeGenrePack::General:
+	default:                               return TEXT("General");
+	}
+}
+
+bool FUIForgePresetCatalog::StringToGenrePack(const FString& InStr, EUIForgeGenrePack& OutGenre)
+{
+	const FString Trimmed = InStr.TrimStartAndEnd();
+	if (Trimmed.IsEmpty())
+	{
+		return false;
+	}
+	if (const UEnum* EnumPtr = StaticEnum<EUIForgeGenrePack>())
+	{
+		const int64 FoundVal = EnumPtr->GetValueByNameString(Trimmed, EGetByNameFlags::None);
+		if (FoundVal != INDEX_NONE)
+		{
+			OutGenre = static_cast<EUIForgeGenrePack>(FoundVal);
+			return true;
+		}
+	}
+	const FString Norm = Trimmed.ToUpper().Replace(TEXT("-"), TEXT(" ")).Replace(TEXT("_"), TEXT(" "));
+	FString Collapsed;
+	for (const TCHAR Ch : Norm)
+	{
+		if (Ch != TEXT(' '))
+		{
+			Collapsed.AppendChar(Ch);
+		}
+	}
+	if (Collapsed == TEXT("GENERAL"))                               { OutGenre = EUIForgeGenrePack::General; return true; }
+	if (Collapsed == TEXT("ACTIONRPG"))                             { OutGenre = EUIForgeGenrePack::ActionRPG; return true; }
+	if (Collapsed == TEXT("ARCADEBRAWLER"))                         { OutGenre = EUIForgeGenrePack::ArcadeBrawler; return true; }
+	if (Collapsed == TEXT("COZYINVENTORY"))                         { OutGenre = EUIForgeGenrePack::CozyInventory; return true; }
+	if (Collapsed == TEXT("SCIFIHUD"))                              { OutGenre = EUIForgeGenrePack::SciFiHUD; return true; }
+	return false;
 }
 
 FString FUIForgePresetCatalog::FXLayerTypeToString(EUIForgeFXLayerType Type)

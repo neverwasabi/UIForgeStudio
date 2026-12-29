@@ -7,13 +7,21 @@
 #include "Components/Button.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/CheckBox.h"
+#include "Components/ComboBoxString.h"
+#include "Components/EditableText.h"
+#include "Components/EditableTextBox.h"
 #include "Components/HorizontalBox.h"
 #include "Components/Image.h"
+#include "Components/MultiLineEditableText.h"
+#include "Components/MultiLineEditableTextBox.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Components/PanelWidget.h"
 #include "Components/ProgressBar.h"
 #include "Components/SizeBox.h"
+#include "Components/Slider.h"
+#include "Components/SpinBox.h"
 #include "Components/TextBlock.h"
 #include "Components/TextWidgetTypes.h"
 #include "Components/VerticalBox.h"
@@ -29,6 +37,7 @@
 #include "UIForgeStudioModule.h"
 #include "UIForgeThemeDataAsset.h"
 #include "UObject/Package.h"
+#include "Widgets/SOverlay.h"
 
 namespace UIForgeControllerPrivate
 {
@@ -262,8 +271,152 @@ namespace UIForgeControllerPrivate
 	FVector2D SanitizeOverlayPadding(const FVector2D& RawPadding)
 	{
 		return FVector2D(
-			FMath::IsFinite(RawPadding.X) ? FMath::Clamp(RawPadding.X, 0.0f, 512.0f) : 24.0f,
-			FMath::IsFinite(RawPadding.Y) ? FMath::Clamp(RawPadding.Y, 0.0f, 512.0f) : 24.0f);
+			FMath::IsFinite(RawPadding.X) ? FMath::Clamp(RawPadding.X, -256.0f, 512.0f) : 24.0f,
+			FMath::IsFinite(RawPadding.Y) ? FMath::Clamp(RawPadding.Y, -256.0f, 512.0f) : 24.0f);
+	}
+
+	bool IsInteractiveWidget(const UWidget* Widget)
+	{
+		if (!IsValid(Widget))
+		{
+			return false;
+		}
+		return Widget->IsA<UButton>()
+			|| Widget->IsA<USlider>()
+			|| Widget->IsA<UCheckBox>()
+			|| Widget->IsA<UEditableTextBox>()
+			|| Widget->IsA<UEditableText>()
+			|| Widget->IsA<UMultiLineEditableTextBox>()
+			|| Widget->IsA<UMultiLineEditableText>()
+			|| Widget->IsA<UComboBoxString>()
+			|| Widget->IsA<USpinBox>();
+	}
+
+	void SyncOverlayChildOrder(UOverlay* HostOverlay, UWidget* OverlayImg, UWidget* TargetChild, int32 SafeZOffset)
+	{
+		if (!IsValid(HostOverlay) || !IsValid(OverlayImg))
+		{
+			return;
+		}
+
+		const int32 CurIdx = HostOverlay->GetChildIndex(OverlayImg);
+		if (CurIdx == INDEX_NONE)
+		{
+			return;
+		}
+
+		const int32 TargetIdx = (IsValid(TargetChild) && TargetChild != OverlayImg)
+			? HostOverlay->GetChildIndex(TargetChild)
+			: INDEX_NONE;
+
+		int32 DesiredIdx = CurIdx;
+		if (SafeZOffset < 0)
+		{
+			if (TargetIdx != INDEX_NONE)
+			{
+				DesiredIdx = (CurIdx > TargetIdx) ? TargetIdx : CurIdx;
+			}
+			else
+			{
+				DesiredIdx = 0;
+			}
+		}
+		else if (TargetIdx != INDEX_NONE && CurIdx < TargetIdx)
+		{
+			DesiredIdx = TargetIdx;
+		}
+
+		if (DesiredIdx != CurIdx)
+		{
+			HostOverlay->ShiftChild(DesiredIdx, OverlayImg);
+		}
+
+		// Sync live SOverlay child ordering with UOverlay::Slots so behind-widget auras render behind immediately.
+		TSharedPtr<SWidget> CachedHost = HostOverlay->GetCachedWidget();
+		if (!CachedHost.IsValid() || CachedHost->GetType() != FName(TEXT("SOverlay")))
+		{
+			return;
+		}
+
+		SOverlay* SlateOverlay = static_cast<SOverlay*>(CachedHost.Get());
+		TPanelChildren<SOverlay::FOverlaySlot>* SlateChildren =
+			static_cast<TPanelChildren<SOverlay::FOverlaySlot>*>(SlateOverlay->GetChildren());
+		if (!SlateChildren)
+		{
+			return;
+		}
+
+		const TArray<UPanelSlot*>& UMGSlots = HostOverlay->GetSlots();
+		const int32 NumSlate = SlateChildren->Num();
+		if (NumSlate <= 1 || UMGSlots.Num() != NumSlate)
+		{
+			return;
+		}
+
+		TArray<TSharedPtr<SWidget>, TInlineAllocator<8>> DesiredWidgets;
+		DesiredWidgets.Reserve(NumSlate);
+		bool bOrderMatches = true;
+		for (int32 Idx = 0; Idx < NumSlate; ++Idx)
+		{
+			const UPanelSlot* SlotObj = UMGSlots[Idx];
+			TSharedPtr<SWidget> ChildSlate = (IsValid(SlotObj) && IsValid(SlotObj->Content))
+				? SlotObj->Content->GetCachedWidget()
+				: nullptr;
+			if (!ChildSlate.IsValid())
+			{
+				return;
+			}
+			DesiredWidgets.Add(ChildSlate);
+			if (&(*SlateChildren)[Idx].GetWidget().Get() != ChildSlate.Get())
+			{
+				bOrderMatches = false;
+			}
+		}
+
+		if (bOrderMatches)
+		{
+			return;
+		}
+
+		int32 MaxZ = 0;
+		for (int32 Idx = 0; Idx < NumSlate; ++Idx)
+		{
+			MaxZ = FMath::Max(MaxZ, (*SlateChildren)[Idx].GetZOrder());
+		}
+		if (MaxZ > INT32_MAX - NumSlate - 4)
+		{
+			return;
+		}
+		const int32 TempBase = MaxZ + NumSlate + 1;
+
+		auto FindSlateSlotForWidget = [SlateChildren, NumSlate](const SWidget* Target) -> SOverlay::FOverlaySlot*
+		{
+			for (int32 Idx = 0; Idx < NumSlate; ++Idx)
+			{
+				SOverlay::FOverlaySlot& Candidate = (*SlateChildren)[Idx];
+				if (&Candidate.GetWidget().Get() == Target)
+				{
+					return &Candidate;
+				}
+			}
+			return nullptr;
+		};
+
+		// Two-pass non-negative ZOrder assignment avoids INDEX_NONE (which moves to end) and stays bounded at 0..N-1.
+		for (int32 Idx = 0; Idx < NumSlate; ++Idx)
+		{
+			if (SOverlay::FOverlaySlot* SlateSlot = FindSlateSlotForWidget(DesiredWidgets[Idx].Get()))
+			{
+				SlateSlot->SetZOrder(TempBase + Idx);
+			}
+		}
+		for (int32 Idx = 0; Idx < NumSlate; ++Idx)
+		{
+			if (SOverlay::FOverlaySlot* SlateSlot = FindSlateSlotForWidget(DesiredWidgets[Idx].Get()))
+			{
+				SlateSlot->SetZOrder(Idx);
+			}
+		}
 	}
 
 	void ApplyAdaptiveOverlayLayoutAndParams(
@@ -277,13 +430,17 @@ namespace UIForgeControllerPrivate
 		const FLinearColor& SafeOverlayColor,
 		float SafeOpacity,
 		float EffectiveSpeed,
-		float SafeIntensity)
+		float SafeIntensity,
+		UUIForgeController::FUIForgeOverlayRenderCache* Cache = nullptr)
 	{
 		const FVector2D SafePad = SanitizeOverlayPadding(Layer.OverlayPadding);
 		const float SafeOverlayScale = FMath::IsFinite(Layer.OverlayScale) ? FMath::Clamp(Layer.OverlayScale, 0.05f, 16.0f) : 1.0f;
 		const float SafeOverlayFeather = FMath::IsFinite(Layer.OverlayFeather) ? FMath::Clamp(Layer.OverlayFeather, 0.0f, 1.0f) : 0.35f;
+		const float SafeCornerRadius = FMath::IsFinite(Layer.OverlayCornerRadius) ? FMath::Clamp(Layer.OverlayCornerRadius, 0.0f, 0.5f) : 0.0f;
 
-		FVector2D ComputedOverlaySize = Entry.BaseSize + SafePad * 2.0f;
+		FVector2D ComputedOverlaySize(
+			FMath::Clamp(Entry.BaseSize.X + SafePad.X * 2.0f, 4.0f, 16384.0f),
+			FMath::Clamp(Entry.BaseSize.Y + SafePad.Y * 2.0f, 4.0f, 16384.0f));
 		if (IsValid(TransformWidget))
 		{
 			const UCanvasPanelSlot* BaseCanvasSlot = Cast<UCanvasPanelSlot>(TransformWidget->Slot);
@@ -302,21 +459,32 @@ namespace UIForgeControllerPrivate
 						FXSlot->SetAlignment(TargetAlign);
 					}
 
-					if (Entry.bIsStretchedCanvas || (Style.bOverrideAnchor && Style.AnchorPreset == EUIForgeAnchorPreset::StretchFill))
+					const bool bSlotStretched = !FMath::IsNearlyEqual(TargetAnchors.Minimum.X, TargetAnchors.Maximum.X)
+						|| !FMath::IsNearlyEqual(TargetAnchors.Minimum.Y, TargetAnchors.Maximum.Y);
+					if (bSlotStretched || (Style.bOverrideAnchor && Style.AnchorPreset == EUIForgeAnchorPreset::StretchFill))
 					{
+						const FVector2D GeomSize = TransformWidget->GetCachedGeometry().GetLocalSize();
+						const bool bHasGeomX = FMath::IsFinite(GeomSize.X) && GeomSize.X >= 4.0f;
+						const bool bHasGeomY = FMath::IsFinite(GeomSize.Y) && GeomSize.Y >= 4.0f;
+						const FVector2D EffStretchPad(
+							bHasGeomX ? FMath::Max(SafePad.X, -(GeomSize.X - 4.0f) * 0.5f) : FMath::Max(SafePad.X, 0.0f),
+							bHasGeomY ? FMath::Max(SafePad.Y, -(GeomSize.Y - 4.0f) * 0.5f) : FMath::Max(SafePad.Y, 0.0f));
+						if (bHasGeomX && bHasGeomY)
+						{
+							ComputedOverlaySize = FVector2D(
+								FMath::Clamp(GeomSize.X + EffStretchPad.X * 2.0f, 4.0f, 16384.0f),
+								FMath::Clamp(GeomSize.Y + EffStretchPad.Y * 2.0f, 4.0f, 16384.0f));
+						}
+
+						// In StretchFill mode, Offsets are (Left, Top, Right, Bottom) insets; negative SafePad produces positive inward inset.
 						FMargin TargetOffsets = BaseCanvasSlot->GetOffsets();
-						TargetOffsets.Left   = FMath::IsFinite(TargetOffsets.Left - SafePad.X) ? FMath::Clamp(TargetOffsets.Left - SafePad.X, -16384.0f, 16384.0f) : 0.0f;
-						TargetOffsets.Top    = FMath::IsFinite(TargetOffsets.Top - SafePad.Y) ? FMath::Clamp(TargetOffsets.Top - SafePad.Y, -16384.0f, 16384.0f) : 0.0f;
-						TargetOffsets.Right  = FMath::IsFinite(TargetOffsets.Right - SafePad.X) ? FMath::Clamp(TargetOffsets.Right - SafePad.X, -16384.0f, 16384.0f) : 0.0f;
-						TargetOffsets.Bottom = FMath::IsFinite(TargetOffsets.Bottom - SafePad.Y) ? FMath::Clamp(TargetOffsets.Bottom - SafePad.Y, -16384.0f, 16384.0f) : 0.0f;
+						TargetOffsets.Left   = FMath::IsFinite(TargetOffsets.Left - EffStretchPad.X) ? FMath::Clamp(TargetOffsets.Left - EffStretchPad.X, -16384.0f, 16384.0f) : 0.0f;
+						TargetOffsets.Top    = FMath::IsFinite(TargetOffsets.Top - EffStretchPad.Y) ? FMath::Clamp(TargetOffsets.Top - EffStretchPad.Y, -16384.0f, 16384.0f) : 0.0f;
+						TargetOffsets.Right  = FMath::IsFinite(TargetOffsets.Right - EffStretchPad.X) ? FMath::Clamp(TargetOffsets.Right - EffStretchPad.X, -16384.0f, 16384.0f) : 0.0f;
+						TargetOffsets.Bottom = FMath::IsFinite(TargetOffsets.Bottom - EffStretchPad.Y) ? FMath::Clamp(TargetOffsets.Bottom - EffStretchPad.Y, -16384.0f, 16384.0f) : 0.0f;
 						if (FXSlot->GetOffsets() != TargetOffsets)
 						{
 							FXSlot->SetOffsets(TargetOffsets);
-						}
-						const FVector2D GeomSize = TransformWidget->GetCachedGeometry().GetLocalSize();
-						if (FMath::IsFinite(GeomSize.X) && FMath::IsFinite(GeomSize.Y) && GeomSize.X >= 2.0f && GeomSize.Y >= 2.0f)
-						{
-							ComputedOverlaySize = GeomSize + SafePad * 2.0f;
 						}
 					}
 					else
@@ -331,13 +499,15 @@ namespace UIForgeControllerPrivate
 								BaseSz = GeomSize;
 							}
 						}
-						const float RawSizeX = BaseSz.X + SafePad.X * 2.0f;
-						const float RawSizeY = BaseSz.Y + SafePad.Y * 2.0f;
+						const float SafeBaseW = (FMath::IsFinite(BaseSz.X) && BaseSz.X >= 0.0f) ? BaseSz.X : 4.0f;
+						const float SafeBaseH = (FMath::IsFinite(BaseSz.Y) && BaseSz.Y >= 0.0f) ? BaseSz.Y : 4.0f;
+						const float EffPadX = FMath::Max(SafePad.X, -(SafeBaseW - 4.0f) * 0.5f);
+						const float EffPadY = FMath::Max(SafePad.Y, -(SafeBaseH - 4.0f) * 0.5f);
 						const FVector2D TargetSize(
-							FMath::IsFinite(RawSizeX) ? FMath::Clamp(RawSizeX, 1.0f, 16384.0f) : 1.0f,
-							FMath::IsFinite(RawSizeY) ? FMath::Clamp(RawSizeY, 1.0f, 16384.0f) : 1.0f);
-						const float RawPosX = BasePos.X - SafePad.X * (1.0f - 2.0f * TargetAlign.X);
-						const float RawPosY = BasePos.Y - SafePad.Y * (1.0f - 2.0f * TargetAlign.Y);
+							FMath::Clamp(SafeBaseW + EffPadX * 2.0f, 4.0f, 16384.0f),
+							FMath::Clamp(SafeBaseH + EffPadY * 2.0f, 4.0f, 16384.0f));
+						const float RawPosX = BasePos.X - EffPadX * (1.0f - 2.0f * TargetAlign.X);
+						const float RawPosY = BasePos.Y - EffPadY * (1.0f - 2.0f * TargetAlign.Y);
 						const FVector2D TargetPos(
 							FMath::IsFinite(RawPosX) ? FMath::Clamp(RawPosX, -16384.0f, 16384.0f) : 0.0f,
 							FMath::IsFinite(RawPosY) ? FMath::Clamp(RawPosY, -16384.0f, 16384.0f) : 0.0f);
@@ -361,28 +531,43 @@ namespace UIForgeControllerPrivate
 			}
 			else if (IsValid(OverlayImg))
 			{
+				const FVector2D GeomSize = IsValid(VisualWidget)
+					? VisualWidget->GetCachedGeometry().GetLocalSize()
+					: TransformWidget->GetCachedGeometry().GetLocalSize();
+				const bool bHasGeomX = FMath::IsFinite(GeomSize.X) && GeomSize.X >= 4.0f;
+				const bool bHasGeomY = FMath::IsFinite(GeomSize.Y) && GeomSize.Y >= 4.0f;
+				const FVector2D EffOverlayPad(
+					bHasGeomX ? FMath::Max(SafePad.X, -(GeomSize.X - 4.0f) * 0.5f) : FMath::Max(SafePad.X, 0.0f),
+					bHasGeomY ? FMath::Max(SafePad.Y, -(GeomSize.Y - 4.0f) * 0.5f) : FMath::Max(SafePad.Y, 0.0f));
+				if (bHasGeomX && bHasGeomY)
+				{
+					ComputedOverlaySize = FVector2D(
+						FMath::Clamp(GeomSize.X + EffOverlayPad.X * 2.0f, 4.0f, 16384.0f),
+						FMath::Clamp(GeomSize.Y + EffOverlayPad.Y * 2.0f, 4.0f, 16384.0f));
+				}
+
 				if (UOverlaySlot* OverlaySlot = Cast<UOverlaySlot>(OverlayImg->Slot))
 				{
-					const FMargin TargetPad(-SafePad.X, -SafePad.Y, -SafePad.X, -SafePad.Y);
-					OverlaySlot->SetHorizontalAlignment(HAlign_Fill);
-					OverlaySlot->SetVerticalAlignment(VAlign_Fill);
+					// Negative SafePad yields positive inward inset margin on UOverlaySlot, clamped so live size >= 4px.
+					const FMargin TargetPad(-EffOverlayPad.X, -EffOverlayPad.Y, -EffOverlayPad.X, -EffOverlayPad.Y);
+					if (OverlaySlot->GetHorizontalAlignment() != HAlign_Fill)
+					{
+						OverlaySlot->SetHorizontalAlignment(HAlign_Fill);
+					}
+					if (OverlaySlot->GetVerticalAlignment() != VAlign_Fill)
+					{
+						OverlaySlot->SetVerticalAlignment(VAlign_Fill);
+					}
 					if (OverlaySlot->GetPadding() != TargetPad)
 					{
 						OverlaySlot->SetPadding(TargetPad);
 					}
 				}
-				const FVector2D GeomSize = IsValid(VisualWidget)
-					? VisualWidget->GetCachedGeometry().GetLocalSize()
-					: TransformWidget->GetCachedGeometry().GetLocalSize();
-				if (GeomSize.X > 1.0f && GeomSize.Y > 1.0f)
-				{
-					ComputedOverlaySize = GeomSize + SafePad * 2.0f;
-				}
 			}
 		}
 
-		const float SafeW = FMath::IsFinite(ComputedOverlaySize.X) ? FMath::Clamp(ComputedOverlaySize.X, 1.0f, 16384.0f) : 1.0f;
-		const float SafeH = FMath::IsFinite(ComputedOverlaySize.Y) ? FMath::Clamp(ComputedOverlaySize.Y, 1.0f, 16384.0f) : 1.0f;
+		const float SafeW = FMath::IsFinite(ComputedOverlaySize.X) ? FMath::Clamp(ComputedOverlaySize.X, 4.0f, 16384.0f) : 4.0f;
+		const float SafeH = FMath::IsFinite(ComputedOverlaySize.Y) ? FMath::Clamp(ComputedOverlaySize.Y, 4.0f, 16384.0f) : 4.0f;
 		const float RawAspect = SafeW / SafeH;
 		const float AspectRatio = FMath::IsFinite(RawAspect) ? FMath::Clamp(RawAspect, 0.05f, 20.0f) : 1.0f;
 		const float ClampedSpeed = FMath::IsFinite(EffectiveSpeed) ? FMath::Clamp(EffectiveSpeed, 0.0f, 80.0f) : 0.0f;
@@ -391,14 +576,52 @@ namespace UIForgeControllerPrivate
 
 		if (IsValid(FXMID))
 		{
-			FXMID->SetVectorParameterValue(TEXT("Color"), SafeOverlayColor);
-			FXMID->SetVectorParameterValue(TEXT("TintColor"), SafeOverlayColor);
-			FXMID->SetScalarParameterValue(TEXT("Speed"), ClampedSpeed);
-			FXMID->SetScalarParameterValue(TEXT("Intensity"), ClampedIntensity);
-			FXMID->SetScalarParameterValue(TEXT("Opacity"), ClampedOpacity);
-			FXMID->SetScalarParameterValue(TEXT("Scale"), SafeOverlayScale);
-			FXMID->SetScalarParameterValue(TEXT("Feather"), SafeOverlayFeather);
-			FXMID->SetScalarParameterValue(TEXT("AspectRatio"), AspectRatio);
+			const bool bForce = (!Cache || !Cache->bHasOverlayParams);
+			if (bForce || !Cache->LastOverlayColor.Equals(SafeOverlayColor, KINDA_SMALL_NUMBER))
+			{
+				FXMID->SetVectorParameterValue(TEXT("Color"), SafeOverlayColor);
+				FXMID->SetVectorParameterValue(TEXT("TintColor"), SafeOverlayColor);
+				if (Cache) { Cache->LastOverlayColor = SafeOverlayColor; }
+			}
+			if (bForce || !FMath::IsNearlyEqual(Cache->LastOverlaySpeed, ClampedSpeed, KINDA_SMALL_NUMBER))
+			{
+				FXMID->SetScalarParameterValue(TEXT("Speed"), ClampedSpeed);
+				if (Cache) { Cache->LastOverlaySpeed = ClampedSpeed; }
+			}
+			if (bForce || !FMath::IsNearlyEqual(Cache->LastOverlayIntensity, ClampedIntensity, KINDA_SMALL_NUMBER))
+			{
+				FXMID->SetScalarParameterValue(TEXT("Intensity"), ClampedIntensity);
+				if (Cache) { Cache->LastOverlayIntensity = ClampedIntensity; }
+			}
+			if (bForce || !FMath::IsNearlyEqual(Cache->LastOverlayOpacity, ClampedOpacity, KINDA_SMALL_NUMBER))
+			{
+				FXMID->SetScalarParameterValue(TEXT("Opacity"), ClampedOpacity);
+				if (Cache) { Cache->LastOverlayOpacity = ClampedOpacity; }
+			}
+			if (bForce || !FMath::IsNearlyEqual(Cache->LastOverlayScale, SafeOverlayScale, KINDA_SMALL_NUMBER))
+			{
+				FXMID->SetScalarParameterValue(TEXT("Scale"), SafeOverlayScale);
+				if (Cache) { Cache->LastOverlayScale = SafeOverlayScale; }
+			}
+			if (bForce || !FMath::IsNearlyEqual(Cache->LastOverlayFeather, SafeOverlayFeather, KINDA_SMALL_NUMBER))
+			{
+				FXMID->SetScalarParameterValue(TEXT("Feather"), SafeOverlayFeather);
+				if (Cache) { Cache->LastOverlayFeather = SafeOverlayFeather; }
+			}
+			if (bForce || !FMath::IsNearlyEqual(Cache->LastOverlayCornerRadius, SafeCornerRadius, KINDA_SMALL_NUMBER))
+			{
+				FXMID->SetScalarParameterValue(TEXT("CornerRadius"), SafeCornerRadius);
+				if (Cache) { Cache->LastOverlayCornerRadius = SafeCornerRadius; }
+			}
+			if (bForce || !FMath::IsNearlyEqual(Cache->LastOverlayAspectRatio, AspectRatio, KINDA_SMALL_NUMBER))
+			{
+				FXMID->SetScalarParameterValue(TEXT("AspectRatio"), AspectRatio);
+				if (Cache) { Cache->LastOverlayAspectRatio = AspectRatio; }
+			}
+			if (Cache)
+			{
+				Cache->bHasOverlayParams = true;
+			}
 		}
 	}
 
@@ -411,6 +634,7 @@ namespace UIForgeControllerPrivate
 		const FSlateBrush* DisabledBrushOverride,
 		const FLinearColor& TintColor,
 		bool bKeepBaseDisabledDimming,
+		const FMargin& BasePressedPadding,
 		bool bForceDisabled = false)
 	{
 		if (!IsValid(Button))
@@ -485,6 +709,7 @@ namespace UIForgeControllerPrivate
 				PressedBrush.TintColor = FSlateColor(FLinearColor(0.76f, 0.76f, 0.76f, 1.0f));
 			}
 			BtnStyle.SetPressed(PressedBrush);
+			BtnStyle.PressedPadding = BasePressedPadding;
 		}
 
 		BtnStyle.SetDisabled(DisabledBrush);
@@ -495,14 +720,14 @@ namespace UIForgeControllerPrivate
 
 	void DiscardFXOverlayImage(UImage* OverlayImg, UWidgetTree* Tree)
 	{
-		if (!IsValid(OverlayImg))
+		if (!IsValid(OverlayImg) || OverlayImg->HasAnyFlags(RF_BeginDestroyed))
 		{
 			return;
 		}
 		if (!IsEngineExitRequested() && !IsGarbageCollecting() && UObjectInitialized())
 		{
 			OverlayImg->RemoveFromParent();
-			if (IsValid(Tree))
+			if (IsValid(Tree) && !Tree->HasAnyFlags(RF_BeginDestroyed))
 			{
 				Tree->RemoveWidget(OverlayImg);
 			}
@@ -826,6 +1051,15 @@ void UUIForgeController::SetElementActiveState(FName ElementName, bool bActive)
 
 	Entry->bIsActiveState = bActive;
 	RefreshElement(ElementName);
+}
+
+bool UUIForgeController::IsElementActiveState(FName ElementName) const
+{
+	if (const FUIForgeRegisteredWidget* Entry = RegisteredElements.Find(ElementName))
+	{
+		return Entry->bIsActiveState;
+	}
+	return false;
 }
 
 void UUIForgeController::SetElementLockedState(FName ElementName, bool bLocked)
@@ -1167,7 +1401,8 @@ void UUIForgeController::ResetElementJuiceAndMID(FName ElementName, FUIForgeRegi
 	Entry.CurrentPressBlend = 0.0f;
 	Entry.CurrentDamageFlash = 0.0f;
 	Entry.IdlePulsePhase = 0.0f;
-	Entry.FXAnimTime = 0.0f;
+	Entry.FXAnimTime = 0.0;
+	Entry.bSuppressCurrentPress = false;
 	Entry.bWasButtonHovered = false;
 	Entry.bWasButtonPressed = false;
 	Entry.bHadKeyboardFocus = false;
@@ -1183,6 +1418,10 @@ void UUIForgeController::ResetElementJuiceAndMID(FName ElementName, FUIForgeRegi
 				{
 					(*FoundImg)->SetVisibility(ESlateVisibility::Collapsed);
 				}
+			}
+			if (FUIForgeOverlayRenderCache* Cache = OverlayRenderCaches.Find(LayerKey))
+			{
+				Cache->LastVisibility = ESlateVisibility::Collapsed;
 			}
 		}
 	}
@@ -1202,8 +1441,9 @@ void UUIForgeController::ResetElementJuiceAndMID(FName ElementName, FUIForgeRegi
 				FMath::IsFinite(Style->PositionOffset.X) ? FMath::Clamp(Style->PositionOffset.X, -4000.0f, 4000.0f) : 0.0f,
 				FMath::IsFinite(Style->PositionOffset.Y) ? FMath::Clamp(Style->PositionOffset.Y, -4000.0f, 4000.0f) : 0.0f)
 			: FVector2D::ZeroVector;
-		const bool bCanvasNonStretched = (Cast<UCanvasPanelSlot>(TransformWidget->Slot) != nullptr && !Entry.bIsStretchedCanvas);
-		const FVector2D ResetTrans = bCanvasNonStretched ? Entry.BaseRenderTranslation : (Entry.BaseRenderTranslation + SafeStyleOffset);
+		const bool bOffsetViaCanvasSlot = (Cast<UCanvasPanelSlot>(TransformWidget->Slot) != nullptr)
+			&& (!Entry.bIsStretchedCanvas || (Style && Style->bOverrideAnchor));
+		const FVector2D ResetTrans = bOffsetViaCanvasSlot ? Entry.BaseRenderTranslation : (Entry.BaseRenderTranslation + SafeStyleOffset);
 		if (!ResetTrans.Equals(Entry.LastAppliedTranslation, KINDA_SMALL_NUMBER))
 		{
 			TransformWidget->SetRenderTranslation(ResetTrans);
@@ -1404,17 +1644,23 @@ void UUIForgeController::Tick(float DeltaTime)
 						? FMath::Clamp(Style->DoubleTapCooldownSec, 0.05f, 2.0f)
 						: 0.35f;
 					const bool bBlockedByGuard = Style->bEnableDoubleTapGuard && (NowSec - Entry.LastPressTimeSec) < static_cast<double>(SafeCooldown);
+					Entry.bSuppressCurrentPress = bBlockedByGuard;
 					if (!bBlockedByGuard)
 					{
 						Entry.LastPressTimeSec = NowSec;
 						PlayElementSound(bEffectivelyLocked ? Style->LockedClickSound : Style->PressedSound);
 					}
 				}
+				else if (!bPressed)
+				{
+					Entry.bSuppressCurrentPress = false;
+				}
 				Entry.bWasButtonHovered = bHovered;
 				Entry.bWasButtonPressed = bPressed;
 			}
 			else
 			{
+				Entry.bSuppressCurrentPress = false;
 				Entry.bWasButtonHovered = false;
 				Entry.bWasButtonPressed = false;
 			}
@@ -1431,8 +1677,9 @@ void UUIForgeController::Tick(float DeltaTime)
 				Entry.bHadKeyboardFocus = false;
 			}
 
-			const float PressTarget = (!bEffectivelyLocked && bPressed) ? 1.0f : 0.0f;
-			const float HoverTarget = (!bEffectivelyLocked && bHovered && !bPressed) ? 1.0f : 0.0f;
+			const bool bEffectivePressed = bPressed && !Entry.bSuppressCurrentPress;
+			const float PressTarget = (!bEffectivelyLocked && bEffectivePressed) ? 1.0f : 0.0f;
+			const float HoverTarget = (!bEffectivelyLocked && bHovered && !bEffectivePressed) ? 1.0f : 0.0f;
 
 			if (bJuiceEnabled)
 			{
@@ -1445,7 +1692,7 @@ void UUIForgeController::Tick(float DeltaTime)
 				float TargetScale = 1.0f;
 				if (!bEffectivelyLocked)
 				{
-					if (bPressed)
+					if (bEffectivePressed)
 					{
 						TargetScale = TargetPressScale;
 					}
@@ -1496,11 +1743,7 @@ void UUIForgeController::Tick(float DeltaTime)
 		{
 			if (MotionBaseSpeed > KINDA_SMALL_NUMBER && (!bEffectivelyLocked || bAnimEnabled))
 			{
-				Entry.FXAnimTime += ClampedDelta * MotionBaseSpeed;
-				if (Entry.FXAnimTime > 10000.0f)
-				{
-					Entry.FXAnimTime = FMath::Fmod(Entry.FXAnimTime, 628.3185f);
-				}
+				Entry.FXAnimTime += static_cast<double>(ClampedDelta) * static_cast<double>(MotionBaseSpeed);
 			}
 
 			const int32 MaxTickLayers = FMath::Min(Style->FXLayers.Num(), 16);
@@ -1515,7 +1758,9 @@ void UUIForgeController::Tick(float DeltaTime)
 				const float SafeOpacity = FMath::IsFinite(Layer.Opacity) ? FMath::Clamp(Layer.Opacity, 0.0f, 1.0f) : 0.65f;
 				const float SafeSpeed = FMath::IsFinite(Layer.Speed) ? FMath::Clamp(Layer.Speed, 0.0f, 8.0f) : 1.0f;
 				const float SafeIntensity = FMath::IsFinite(Layer.Intensity) ? FMath::Clamp(Layer.Intensity, 0.0f, 5.0f) : 1.0f;
-				const float LayerT = FMath::IsFinite(Entry.FXAnimTime * SafeSpeed) ? FMath::Max(0.0f, Entry.FXAnimTime * SafeSpeed) : 0.0f;
+				const double LayerTDouble = (FMath::IsFinite(Entry.FXAnimTime) && Entry.FXAnimTime >= 0.0)
+					? (Entry.FXAnimTime * static_cast<double>(SafeSpeed))
+					: 0.0;
 				const float MotionAmp = SafeIntensity * SafeOpacity;
 
 				if (!bEffectivelyLocked && MotionBaseSpeed > KINDA_SMALL_NUMBER && FMath::IsFinite(MotionAmp))
@@ -1524,8 +1769,9 @@ void UUIForgeController::Tick(float DeltaTime)
 					{
 					case EUIForgeFXLayerType::PulseScale:
 					{
-						// Smooth breathing uniform scale (±0.03 * Intensity * Opacity)
-						const float PulseDelta = FMath::Sin(LayerT * 2.8f) * 0.03f * MotionAmp;
+						// Smooth breathing uniform scale (+/-0.03 * Intensity * Opacity)
+						const float PhaseRad = static_cast<float>(FMath::Fmod(LayerTDouble * 2.8, UE_DOUBLE_TWO_PI));
+						const float PulseDelta = FMath::Sin(PhaseRad) * 0.03f * MotionAmp;
 						if (FMath::IsFinite(PulseDelta))
 						{
 							const float Factor = FMath::Clamp(1.0f + PulseDelta, 0.5f, 1.8f);
@@ -1538,7 +1784,7 @@ void UUIForgeController::Tick(float DeltaTime)
 					case EUIForgeFXLayerType::Heartbeat:
 					{
 						// Periodic double-beat (lub-dub at 0.0..0.35s, calm rest 0.35..1.6s)
-						const float Cycle = FMath::Fmod(LayerT, 1.6f);
+						const float Cycle = static_cast<float>(FMath::Fmod(LayerTDouble, 1.6));
 						float Beat = 0.0f;
 						if (Cycle < 0.14f)
 						{
@@ -1561,7 +1807,8 @@ void UUIForgeController::Tick(float DeltaTime)
 					case EUIForgeFXLayerType::BouncePop:
 					{
 						// Snappy squash-and-stretch + slight -Y hop
-						const float Wave = FMath::Sin(LayerT * 3.8f);
+						const float PhaseRad = static_cast<float>(FMath::Fmod(LayerTDouble * 3.8, UE_DOUBLE_TWO_PI));
+						const float Wave = FMath::Sin(PhaseRad);
 						const float Stretch = Wave * 0.045f * MotionAmp;
 						const float HopY = -FMath::Abs(Wave) * 4.5f * MotionAmp;
 						if (FMath::IsFinite(Stretch))
@@ -1579,8 +1826,9 @@ void UUIForgeController::Tick(float DeltaTime)
 					}
 					case EUIForgeFXLayerType::FloatBob:
 					{
-						// Smooth vertical sine (±6.0 * Intensity * Opacity px)
-						const float BobY = FMath::Sin(LayerT * 2.1f) * 6.0f * MotionAmp;
+						// Smooth vertical sine (+/-6.0 * Intensity * Opacity px)
+						const float PhaseRad = static_cast<float>(FMath::Fmod(LayerTDouble * 2.1, UE_DOUBLE_TWO_PI));
+						const float BobY = FMath::Sin(PhaseRad) * 6.0f * MotionAmp;
 						if (FMath::IsFinite(BobY))
 						{
 							FXMotionOffset.Y += BobY;
@@ -1590,8 +1838,9 @@ void UUIForgeController::Tick(float DeltaTime)
 					}
 					case EUIForgeFXLayerType::SwayTilt:
 					{
-						// Gentle rocking rotation (±3.5 * Intensity * Opacity deg)
-						const float SwayDeg = FMath::Sin(LayerT * 1.9f) * 3.5f * MotionAmp;
+						// Gentle rocking rotation (+/-3.5 * Intensity * Opacity deg)
+						const float PhaseRad = static_cast<float>(FMath::Fmod(LayerTDouble * 1.9, UE_DOUBLE_TWO_PI));
+						const float SwayDeg = FMath::Sin(PhaseRad) * 3.5f * MotionAmp;
 						if (FMath::IsFinite(SwayDeg))
 						{
 							FXMotionAngle += SwayDeg;
@@ -1601,8 +1850,8 @@ void UUIForgeController::Tick(float DeltaTime)
 					}
 					case EUIForgeFXLayerType::WiggleAttn:
 					{
-						// Periodic damped attention wiggle for first 0.65s of a 2.8s cycle (±4.5°, ±1.5px)
-						const float Cycle = FMath::Fmod(LayerT, 2.8f);
+						// Periodic damped attention wiggle for first 0.65s of a 2.8s cycle (+/-4.5 deg, +/-1.5px)
+						const float Cycle = static_cast<float>(FMath::Fmod(LayerTDouble, 2.8));
 						if (Cycle < 0.65f)
 						{
 							const float Decay = FMath::Exp(-Cycle * 4.2f) * (1.0f - (Cycle / 0.65f));
@@ -1625,7 +1874,7 @@ void UUIForgeController::Tick(float DeltaTime)
 					case EUIForgeFXLayerType::ImpactPunch:
 					{
 						// Quick recoil kick (Cycle 1.8s: fast pop & exponential settle on Scale + Y)
-						const float Cycle = FMath::Fmod(LayerT, 1.8f);
+						const float Cycle = static_cast<float>(FMath::Fmod(LayerTDouble, 1.8));
 						if (Cycle < 0.55f)
 						{
 							const float Attack = FMath::Clamp(Cycle / 0.04f, 0.0f, 1.0f);
@@ -1652,7 +1901,8 @@ void UUIForgeController::Tick(float DeltaTime)
 					{
 						// Smooth breathing alpha: Lerp(1.0, 1.0 - 0.28 * Clamp(Opacity, 0, 1), 0.5 + 0.5*Sin)
 						const float MinAlpha = FMath::Clamp(1.0f - 0.28f * SafeOpacity, 0.15f, 1.0f);
-						const float AlphaWave = 0.5f + 0.5f * FMath::Sin(LayerT * 2.4f);
+						const float PhaseRad = static_cast<float>(FMath::Fmod(LayerTDouble * 2.4, UE_DOUBLE_TWO_PI));
+						const float AlphaWave = 0.5f + 0.5f * FMath::Sin(PhaseRad);
 						const float LayerOpacity = FMath::Lerp(1.0f, MinAlpha, AlphaWave);
 						if (FMath::IsFinite(LayerOpacity))
 						{
@@ -1664,8 +1914,10 @@ void UUIForgeController::Tick(float DeltaTime)
 					case EUIForgeFXLayerType::DriftOrbit:
 					{
 						// Subtle Lissajous figure-8 micro-drift (X = 2.5*Sin(T), Y = 1.8*Sin(2*T))
-						const float DriftX = FMath::Sin(LayerT * 1.4f) * 2.5f * MotionAmp;
-						const float DriftY = FMath::Sin(LayerT * 2.8f) * 1.8f * MotionAmp;
+						const float PhaseX = static_cast<float>(FMath::Fmod(LayerTDouble * 1.4, UE_DOUBLE_TWO_PI));
+						const float PhaseY = static_cast<float>(FMath::Fmod(LayerTDouble * 2.8, UE_DOUBLE_TWO_PI));
+						const float DriftX = FMath::Sin(PhaseX) * 2.5f * MotionAmp;
+						const float DriftY = FMath::Sin(PhaseY) * 1.8f * MotionAmp;
 						if (FMath::IsFinite(DriftX) && FMath::IsFinite(DriftY))
 						{
 							FXMotionOffset.X += DriftX;
@@ -1678,8 +1930,10 @@ void UUIForgeController::Tick(float DeltaTime)
 					{
 						// Crisp combat micro-shake
 						const float Amp = 3.5f * MotionAmp;
-						const float ShakeX = FMath::Sin(LayerT * 31.0f) * Amp;
-						const float ShakeY = FMath::Cos(LayerT * 23.0f) * Amp * 0.7f;
+						const float PhaseX = static_cast<float>(FMath::Fmod(LayerTDouble * 31.0, UE_DOUBLE_TWO_PI));
+						const float PhaseY = static_cast<float>(FMath::Fmod(LayerTDouble * 23.0, UE_DOUBLE_TWO_PI));
+						const float ShakeX = FMath::Sin(PhaseX) * Amp;
+						const float ShakeY = FMath::Cos(PhaseY) * Amp * 0.7f;
 						if (FMath::IsFinite(ShakeX) && FMath::IsFinite(ShakeY))
 						{
 							FXMotionOffset.X += ShakeX;
@@ -1692,7 +1946,7 @@ void UUIForgeController::Tick(float DeltaTime)
 					{
 						const FUIForgeCustomMotionRecipe& Recipe = Layer.CustomMotionRecipe;
 						const float CycleSec = FMath::IsFinite(Recipe.CycleSec) ? FMath::Clamp(Recipe.CycleSec, 0.1f, 30.0f) : 2.0f;
-						const float CycleT = FMath::Fmod(LayerT, CycleSec);
+						const float CycleT = static_cast<float>(FMath::Fmod(LayerTDouble, static_cast<double>(CycleSec)));
 						const int32 TermCount = FMath::Min(Recipe.Terms.Num(), 32);
 						for (int32 TermIdx = 0; TermIdx < TermCount; ++TermIdx)
 						{
@@ -1741,7 +1995,9 @@ void UUIForgeController::Tick(float DeltaTime)
 								break;
 							case EUIForgeMotionWave::NoiseStep:
 							{
-								const float StepIdx = FMath::FloorToFloat(CycleT * FMath::Max(Freq, 0.1f) + Phase);
+								// Convert radian Phase to cycles so NoiseStep matches Sin/Cos/AbsSin/PulseDecay phase units.
+								const float PhaseCycles = Phase / UE_TWO_PI;
+								const float StepIdx = FMath::FloorToFloat(CycleT * FMath::Max(Freq, 0.1f) + PhaseCycles);
 								Sample = FMath::Frac(FMath::Sin(StepIdx * 12.9898f + 78.233f) * 43758.5453f) * 2.0f - 1.0f;
 								break;
 							}
@@ -1824,8 +2080,9 @@ void UUIForgeController::Tick(float DeltaTime)
 		const FVector2D SafeStyleOffset(
 			FMath::IsFinite(Style->PositionOffset.X) ? FMath::Clamp(Style->PositionOffset.X, -4000.0f, 4000.0f) : 0.0f,
 			FMath::IsFinite(Style->PositionOffset.Y) ? FMath::Clamp(Style->PositionOffset.Y, -4000.0f, 4000.0f) : 0.0f);
-		const bool bCanvasNonStretched = (Cast<UCanvasPanelSlot>(TransformWidget->Slot) != nullptr && !Entry.bIsStretchedCanvas);
-		const FVector2D BaseTrans = bCanvasNonStretched ? Entry.BaseRenderTranslation : (Entry.BaseRenderTranslation + SafeStyleOffset);
+		const bool bOffsetViaCanvasSlot = (Cast<UCanvasPanelSlot>(TransformWidget->Slot) != nullptr)
+			&& (!Entry.bIsStretchedCanvas || Style->bOverrideAnchor);
+		const FVector2D BaseTrans = bOffsetViaCanvasSlot ? Entry.BaseRenderTranslation : (Entry.BaseRenderTranslation + SafeStyleOffset);
 		const float OffsetClampLimit = bHasCustomMotion ? 200.0f : 40.0f;
 		const FVector2D ClampedMotionOffset = bHasMotionTranslate
 			? FVector2D(
@@ -1863,7 +2120,7 @@ void UUIForgeController::Tick(float DeltaTime)
 			TransformWidget->SetRenderOpacity(DesiredOpacity);
 		}
 
-		// Pass 2: sync FX overlay images and MIDs with final TransformWidget transform/opacity.
+		// Pass 2: sync FX overlay images and MIDs with final TransformWidget transform/opacity (cached to avoid redundant calls).
 		if (Style->FXLayers.Num() > 0 && (ActiveFXLayerImages.Num() > 0 || ActiveFXLayerMIDs.Num() > 0))
 		{
 			const int32 MaxTickLayers = FMath::Min(Style->FXLayers.Num(), 16);
@@ -1885,11 +2142,14 @@ void UUIForgeController::Tick(float DeltaTime)
 					continue;
 				}
 
+				FUIForgeOverlayRenderCache& Cache = OverlayRenderCaches.FindOrAdd(LayerKey);
 				const float SafeOpacity = FMath::IsFinite(Layer.Opacity) ? FMath::Clamp(Layer.Opacity, 0.0f, 1.0f) : 0.65f;
 				const float SafeSpeed = FMath::IsFinite(Layer.Speed) ? FMath::Clamp(Layer.Speed, 0.0f, 8.0f) : 1.0f;
 				const float SafeIntensity = FMath::IsFinite(Layer.Intensity) ? FMath::Clamp(Layer.Intensity, 0.0f, 5.0f) : 1.0f;
-				const float LayerT = FMath::IsFinite(Entry.FXAnimTime * SafeSpeed) ? FMath::Max(0.0f, Entry.FXAnimTime * SafeSpeed) : 0.0f;
-				const float ShaderLayerT = bAnimEnabled ? LayerT : 0.0f;
+				const double LayerTDouble = (FMath::IsFinite(Entry.FXAnimTime) && Entry.FXAnimTime >= 0.0)
+					? (Entry.FXAnimTime * static_cast<double>(SafeSpeed))
+					: 0.0;
+				const double ShaderLayerTDouble = bAnimEnabled ? LayerTDouble : 0.0;
 
 				if (IsValid(FoundOverlayImgPtr))
 				{
@@ -1898,65 +2158,115 @@ void UUIForgeController::Tick(float DeltaTime)
 					FVector2D LocalTrans = FVector2D::ZeroVector;
 					float LocalAngle = 0.0f;
 					float OpacityMod = 1.0f;
+					const ESlateVisibility TargetVis = Layer.bIsOverlayEffect
+						? ESlateVisibility::HitTestInvisible
+						: ESlateVisibility::SelfHitTestInvisible;
 
-					if (Layer.bIsOverlayEffect)
+					if (!Layer.bIsOverlayEffect)
 					{
-						FoundOverlayImgPtr->SetVisibility(ESlateVisibility::HitTestInvisible);
-					}
-					else
-					{
-						FoundOverlayImgPtr->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 						if (Layer.LayerType == EUIForgeFXLayerType::SpriteGlow)
 						{
-							OpacityMod = 0.72f + 0.28f * FMath::Sin(ShaderLayerT * 2.6f);
+							const float PhaseRad = static_cast<float>(FMath::Fmod(ShaderLayerTDouble * 2.6, UE_DOUBLE_TWO_PI));
+							OpacityMod = 0.72f + 0.28f * FMath::Sin(PhaseRad);
 						}
 						else if (Layer.LayerType == EUIForgeFXLayerType::SheenSweep)
 						{
-							const float Phase = UIForgeControllerPrivate::SanitizeSheenPhase(ShaderLayerT * 0.45f);
+							const float Phase = UIForgeControllerPrivate::SanitizeSheenPhase(static_cast<float>(FMath::Fmod(ShaderLayerTDouble * 0.45, 1.0)));
 							const float SweepPulse = FMath::Sin(Phase * PI);
 							OpacityMod = 0.45f + 0.55f * SweepPulse;
 							LocalTrans = FVector2D((Phase - 0.5f) * 18.0f * SafeIntensity, 0.0f);
 						}
 						else if (Layer.LayerType == EUIForgeFXLayerType::BorderOrbit)
 						{
-							LocalAngle = FMath::Sin(ShaderLayerT * 1.6f) * 6.0f * FMath::Clamp(SafeIntensity, 0.1f, 2.0f);
-							OpacityMod = 0.78f + 0.22f * FMath::Cos(ShaderLayerT * 3.0f);
+							const float PhaseAngle = static_cast<float>(FMath::Fmod(ShaderLayerTDouble * 1.6, UE_DOUBLE_TWO_PI));
+							const float PhaseAlpha = static_cast<float>(FMath::Fmod(ShaderLayerTDouble * 3.0, UE_DOUBLE_TWO_PI));
+							LocalAngle = FMath::Sin(PhaseAngle) * 6.0f * FMath::Clamp(SafeIntensity, 0.1f, 2.0f);
+							OpacityMod = 0.78f + 0.22f * FMath::Cos(PhaseAlpha);
 						}
 					}
 
-					FoundOverlayImgPtr->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
-					if (bIsDescendant)
-					{
-						FoundOverlayImgPtr->SetRenderScale(FVector2D(1.0f, 1.0f));
-						FoundOverlayImgPtr->SetRenderTranslation(LocalTrans);
-						FoundOverlayImgPtr->SetRenderTransformAngle(LocalAngle);
-					}
-					else
-					{
-						FoundOverlayImgPtr->SetRenderScale(DesiredScale);
-						FoundOverlayImgPtr->SetRenderTranslation(DesiredTrans + LocalTrans);
-						FoundOverlayImgPtr->SetRenderTransformAngle(DesiredAngle + LocalAngle);
-					}
+					const FVector2D TargetPivot(0.5f, 0.5f);
+					const FVector2D TargetScale = bIsDescendant ? FVector2D(1.0f, 1.0f) : DesiredScale;
+					const FVector2D TargetTrans = bIsDescendant ? LocalTrans : (DesiredTrans + LocalTrans);
+					const float TargetAngle = bIsDescendant ? LocalAngle : (DesiredAngle + LocalAngle);
 
 					// Keep SafeOpacity strictly on the MID Opacity scalar param when a shader MID is active; avoid Opacity^2.
 					const float BaseLayerOpacity = (Layer.bIsOverlayEffect || bHasFXMID) ? 1.0f : SafeOpacity;
 					const float ParentOpacityFactor = bIsDescendant ? 1.0f : DesiredOpacity;
 					const float TargetImgOpacity = FMath::Clamp(BaseLayerOpacity * OpacityMod * ParentOpacityFactor, 0.0f, 1.0f);
-					FoundOverlayImgPtr->SetRenderOpacity(TargetImgOpacity);
+
+					const bool bForceImg = !Cache.bHasImageState;
+					if (bForceImg || Cache.LastVisibility != TargetVis)
+					{
+						FoundOverlayImgPtr->SetVisibility(TargetVis);
+						Cache.LastVisibility = TargetVis;
+					}
+					if (bForceImg || !Cache.LastPivot.Equals(TargetPivot, KINDA_SMALL_NUMBER))
+					{
+						FoundOverlayImgPtr->SetRenderTransformPivot(TargetPivot);
+						Cache.LastPivot = TargetPivot;
+					}
+					if (bForceImg || !Cache.LastScale.Equals(TargetScale, KINDA_SMALL_NUMBER))
+					{
+						FoundOverlayImgPtr->SetRenderScale(TargetScale);
+						Cache.LastScale = TargetScale;
+					}
+					if (bForceImg || !Cache.LastTranslation.Equals(TargetTrans, KINDA_SMALL_NUMBER))
+					{
+						FoundOverlayImgPtr->SetRenderTranslation(TargetTrans);
+						Cache.LastTranslation = TargetTrans;
+					}
+					if (bForceImg || !FMath::IsNearlyEqual(Cache.LastAngle, TargetAngle, KINDA_SMALL_NUMBER))
+					{
+						FoundOverlayImgPtr->SetRenderTransformAngle(TargetAngle);
+						Cache.LastAngle = TargetAngle;
+					}
+					if (bForceImg || !FMath::IsNearlyEqual(Cache.LastOpacity, TargetImgOpacity, KINDA_SMALL_NUMBER))
+					{
+						FoundOverlayImgPtr->SetRenderOpacity(TargetImgOpacity);
+						Cache.LastOpacity = TargetImgOpacity;
+					}
+					Cache.bHasImageState = true;
 				}
 
 				if (IsValid(FXMIDPtr))
 				{
+					const float EnableAnimVal = bAnimEnabled ? 1.0f : 0.0f;
 					const float LayerEffectiveSpeed = bAnimEnabled ? (MotionBaseSpeed * SafeSpeed) : 0.0f;
-					const float LayerPhase = UIForgeControllerPrivate::SanitizeSheenPhase(ShaderLayerT * 0.45f);
-					FXMIDPtr->SetScalarParameterValue(TEXT("bEnableAnim"), bAnimEnabled ? 1.0f : 0.0f);
-					FXMIDPtr->SetScalarParameterValue(TEXT("AnimSpeed"), LayerEffectiveSpeed);
-					FXMIDPtr->SetScalarParameterValue(TEXT("SheenProgress"), LayerPhase);
-					FXMIDPtr->SetScalarParameterValue(TEXT("Hover"), Entry.CurrentHoverBlend);
-					FXMIDPtr->SetScalarParameterValue(TEXT("HoverAlpha"), Entry.CurrentHoverBlend);
-					FXMIDPtr->SetScalarParameterValue(TEXT("Pressed"), Entry.CurrentPressBlend);
-					FXMIDPtr->SetScalarParameterValue(TEXT("PressAlpha"), Entry.CurrentPressBlend);
-					FXMIDPtr->SetScalarParameterValue(TEXT("GlowIntensity"), SafeIntensity);
+					const float LayerPhase = UIForgeControllerPrivate::SanitizeSheenPhase(static_cast<float>(FMath::Fmod(ShaderLayerTDouble * 0.45, 1.0)));
+					const bool bForceMID = !Cache.bHasMIDParams;
+					if (bForceMID || !FMath::IsNearlyEqual(Cache.LastEnableAnim, EnableAnimVal, KINDA_SMALL_NUMBER))
+					{
+						FXMIDPtr->SetScalarParameterValue(TEXT("bEnableAnim"), EnableAnimVal);
+						Cache.LastEnableAnim = EnableAnimVal;
+					}
+					if (bForceMID || !FMath::IsNearlyEqual(Cache.LastAnimSpeed, LayerEffectiveSpeed, KINDA_SMALL_NUMBER))
+					{
+						FXMIDPtr->SetScalarParameterValue(TEXT("AnimSpeed"), LayerEffectiveSpeed);
+						Cache.LastAnimSpeed = LayerEffectiveSpeed;
+					}
+					if (bForceMID || !FMath::IsNearlyEqual(Cache.LastSheen, LayerPhase, KINDA_SMALL_NUMBER))
+					{
+						FXMIDPtr->SetScalarParameterValue(TEXT("SheenProgress"), LayerPhase);
+						Cache.LastSheen = LayerPhase;
+					}
+					if (bForceMID || !FMath::IsNearlyEqual(Cache.LastHover, Entry.CurrentHoverBlend, KINDA_SMALL_NUMBER))
+					{
+						FXMIDPtr->SetScalarParameterValue(TEXT("Hover"), Entry.CurrentHoverBlend);
+						FXMIDPtr->SetScalarParameterValue(TEXT("HoverAlpha"), Entry.CurrentHoverBlend);
+						Cache.LastHover = Entry.CurrentHoverBlend;
+					}
+					if (bForceMID || !FMath::IsNearlyEqual(Cache.LastPress, Entry.CurrentPressBlend, KINDA_SMALL_NUMBER))
+					{
+						FXMIDPtr->SetScalarParameterValue(TEXT("Pressed"), Entry.CurrentPressBlend);
+						FXMIDPtr->SetScalarParameterValue(TEXT("PressAlpha"), Entry.CurrentPressBlend);
+						Cache.LastPress = Entry.CurrentPressBlend;
+					}
+					if (bForceMID || !FMath::IsNearlyEqual(Cache.LastIntensity, SafeIntensity, KINDA_SMALL_NUMBER))
+					{
+						FXMIDPtr->SetScalarParameterValue(TEXT("GlowIntensity"), SafeIntensity);
+						Cache.LastIntensity = SafeIntensity;
+					}
 					if (Layer.bIsOverlayEffect)
 					{
 						const FLinearColor SafeOverlayColor = SimulateColorblind(UIForgeControllerPrivate::SanitizeLinearColor(Layer.OverlayColor), ColorblindMode);
@@ -1971,14 +2281,20 @@ void UUIForgeController::Tick(float DeltaTime)
 							SafeOverlayColor,
 							SafeOpacity,
 							LayerEffectiveSpeed,
-							SafeIntensity);
+							SafeIntensity,
+							&Cache);
 					}
 					else if (Layer.LayerType == EUIForgeFXLayerType::WaveDistort)
 					{
 						const float WaveAmp = FMath::Clamp(0.02f * SafeIntensity, 0.0f, 0.25f);
-						FXMIDPtr->SetScalarParameterValue(TEXT("WaveAmplitude"), WaveAmp);
-						FXMIDPtr->SetScalarParameterValue(TEXT("HeatShimmerAmp"), WaveAmp);
+						if (bForceMID || !FMath::IsNearlyEqual(Cache.LastWaveAmp, WaveAmp, KINDA_SMALL_NUMBER))
+						{
+							FXMIDPtr->SetScalarParameterValue(TEXT("WaveAmplitude"), WaveAmp);
+							FXMIDPtr->SetScalarParameterValue(TEXT("HeatShimmerAmp"), WaveAmp);
+							Cache.LastWaveAmp = WaveAmp;
+						}
 					}
+					Cache.bHasMIDParams = true;
 				}
 			}
 		}
@@ -2099,6 +2415,7 @@ void UUIForgeController::CaptureBaseState(FUIForgeRegisteredWidget& Entry)
 			|| !FMath::IsNearlyEqual(Anchors.Minimum.Y, Anchors.Maximum.Y);
 		Entry.BaseCanvasPos = CanvasSlot->GetPosition();
 		Entry.BaseSize = CanvasSlot->GetSize();
+		Entry.BaseCanvasOffsets = CanvasSlot->GetOffsets();
 		Entry.bBaseAutoSize = CanvasSlot->GetAutoSize();
 	}
 
@@ -2123,6 +2440,7 @@ void UUIForgeController::CaptureBaseState(FUIForgeRegisteredWidget& Entry)
 	else if (const UButton* Button = Cast<UButton>(VisualWidget))
 	{
 		Entry.BaseButtonStyle = Button->GetStyle();
+		Entry.BasePressedPadding = Entry.BaseButtonStyle.PressedPadding;
 		Entry.BaseTint = Button->GetBackgroundColor();
 	}
 	else if (const UProgressBar* ProgressBar = Cast<UProgressBar>(VisualWidget))
@@ -2184,7 +2502,8 @@ void UUIForgeController::RestoreBaseState(FUIForgeRegisteredWidget& Entry)
 	Entry.CurrentSheenPhase = 0.0f;
 	Entry.CurrentDamageFlash = 0.0f;
 	Entry.IdlePulsePhase = 0.0f;
-	Entry.FXAnimTime = 0.0f;
+	Entry.FXAnimTime = 0.0;
+	Entry.bSuppressCurrentPress = false;
 	Entry.bWasButtonHovered = false;
 	Entry.bWasButtonPressed = false;
 	Entry.LastAppliedTranslation = Entry.BaseRenderTranslation;
@@ -2218,6 +2537,10 @@ void UUIForgeController::RestoreBaseState(FUIForgeRegisteredWidget& Entry)
 			CanvasSlot->SetAutoSize(Entry.bBaseAutoSize);
 			CanvasSlot->SetPosition(Entry.BaseCanvasPos);
 			CanvasSlot->SetSize(Entry.BaseSize);
+		}
+		else
+		{
+			CanvasSlot->SetOffsets(Entry.BaseCanvasOffsets);
 		}
 	}
 
@@ -2300,11 +2623,24 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 		Entry.CurrentLockBlend = Style.bLocked ? 1.0f : 0.0f;
 	}
 
-	// Visibility
-	const ESlateVisibility VisibleMode = (Entry.BaseVisibility == ESlateVisibility::Collapsed || Entry.BaseVisibility == ESlateVisibility::Hidden)
-		? ESlateVisibility::SelfHitTestInvisible
-		: Entry.BaseVisibility;
+	// Visibility (restore interactive widgets to Visible so hidden buttons/controls become clickable again).
+	const bool bTransformInteractive = UIForgeControllerPrivate::IsInteractiveWidget(TransformWidget);
+	const bool bVisualInteractive = UIForgeControllerPrivate::IsInteractiveWidget(VisualWidget);
+	const bool bBaseWasHidden = (Entry.BaseVisibility == ESlateVisibility::Collapsed || Entry.BaseVisibility == ESlateVisibility::Hidden);
+	const ESlateVisibility DefaultRestoreVis = bTransformInteractive
+		? ESlateVisibility::Visible
+		: ESlateVisibility::SelfHitTestInvisible;
+	const ESlateVisibility VisibleMode = bBaseWasHidden ? DefaultRestoreVis : Entry.BaseVisibility;
 	TransformWidget->SetVisibility(Style.bVisible ? VisibleMode : ESlateVisibility::Collapsed);
+	if (Style.bVisible && bVisualInteractive && IsValid(VisualWidget) && VisualWidget != TransformWidget)
+	{
+		const ESlateVisibility VisualCurVis = VisualWidget->GetVisibility();
+		if (VisualCurVis == ESlateVisibility::Collapsed || VisualCurVis == ESlateVisibility::Hidden
+			|| (bBaseWasHidden && VisualCurVis == ESlateVisibility::SelfHitTestInvisible))
+		{
+			VisualWidget->SetVisibility(ESlateVisibility::Visible);
+		}
+	}
 
 	if (!Style.bVisible)
 	{
@@ -2322,7 +2658,9 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 
 	if (UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(TransformWidget->Slot))
 	{
-		if (!Entry.bIsStretchedCanvas)
+		const bool bHasSizeOverride = (SafeSizeOverride.X > KINDA_SMALL_NUMBER || SafeSizeOverride.Y > KINDA_SMALL_NUMBER);
+		const bool bExplicitCanvasOverride = Style.bOverrideAnchor || bHasSizeOverride;
+		if (!Entry.bIsStretchedCanvas || bExplicitCanvasOverride)
 		{
 			if (Style.bOverrideAnchor)
 			{
@@ -2339,7 +2677,6 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 				else
 				{
 					CanvasSlot->SetPosition(Entry.BaseCanvasPos + SafeOffset);
-					const bool bHasSizeOverride = (SafeSizeOverride.X > KINDA_SMALL_NUMBER || SafeSizeOverride.Y > KINDA_SMALL_NUMBER);
 					const FVector2D EffectiveSize(
 						SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : Entry.BaseSize.X,
 						SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : Entry.BaseSize.Y);
@@ -2347,12 +2684,41 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 					CanvasSlot->SetSize(EffectiveSize);
 				}
 			}
+			else if (Entry.bIsStretchedCanvas)
+			{
+				// Explicit SizeOverride on a stretched canvas slot: collapse only overridden axis anchor to midpoint
+				// so the un-overridden axis keeps its original stretch margins intact.
+				FAnchors TargetAnchors = Entry.BaseAnchors;
+				FVector2D TargetAlign = Entry.BaseAlignment;
+				FMargin FinalOffsets = Entry.BaseCanvasOffsets;
+				if (SafeSizeOverride.X > KINDA_SMALL_NUMBER && !FMath::IsNearlyEqual(TargetAnchors.Minimum.X, TargetAnchors.Maximum.X))
+				{
+					const float MidX = 0.5f * (TargetAnchors.Minimum.X + TargetAnchors.Maximum.X);
+					TargetAnchors.Minimum.X = MidX;
+					TargetAnchors.Maximum.X = MidX;
+					TargetAlign.X = 0.5f;
+					FinalOffsets.Left = 0.0f;
+					FinalOffsets.Right = SafeSizeOverride.X;
+				}
+				if (SafeSizeOverride.Y > KINDA_SMALL_NUMBER && !FMath::IsNearlyEqual(TargetAnchors.Minimum.Y, TargetAnchors.Maximum.Y))
+				{
+					const float MidY = 0.5f * (TargetAnchors.Minimum.Y + TargetAnchors.Maximum.Y);
+					TargetAnchors.Minimum.Y = MidY;
+					TargetAnchors.Maximum.Y = MidY;
+					TargetAlign.Y = 0.5f;
+					FinalOffsets.Top = 0.0f;
+					FinalOffsets.Bottom = SafeSizeOverride.Y;
+				}
+				CanvasSlot->SetAnchors(TargetAnchors);
+				CanvasSlot->SetAlignment(TargetAlign);
+				CanvasSlot->SetAutoSize(false);
+				CanvasSlot->SetOffsets(FinalOffsets);
+			}
 			else
 			{
 				CanvasSlot->SetAnchors(Entry.BaseAnchors);
 				CanvasSlot->SetAlignment(Entry.BaseAlignment);
 				CanvasSlot->SetPosition(Entry.BaseCanvasPos + SafeOffset);
-				const bool bHasSizeOverride = (SafeSizeOverride.X > KINDA_SMALL_NUMBER || SafeSizeOverride.Y > KINDA_SMALL_NUMBER);
 				const FVector2D EffectiveSize(
 					SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : Entry.BaseSize.X,
 					SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : Entry.BaseSize.Y);
@@ -2366,10 +2732,13 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 			const bool bKeepMotionTrans = Entry.bHasActiveMotionTranslation
 				&& !bEffectivelyLockedForApply
 				&& UIForgeControllerPrivate::HasTranslateMotionFXLayer(Style);
+			const FVector2D TargetBaseTrans = (Entry.bIsStretchedCanvas && !Style.bOverrideAnchor)
+				? (Entry.BaseRenderTranslation + SafeOffset)
+				: Entry.BaseRenderTranslation;
 			if (!bKeepMotionTrans)
 			{
-				TransformWidget->SetRenderTranslation(Entry.BaseRenderTranslation);
-				Entry.LastAppliedTranslation = Entry.BaseRenderTranslation;
+				TransformWidget->SetRenderTranslation(TargetBaseTrans);
+				Entry.LastAppliedTranslation = TargetBaseTrans;
 				Entry.bHasActiveMotionTranslation = false;
 			}
 		}
@@ -2473,7 +2842,10 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 			TextBlock->SetColorAndOpacity(Entry.BaseTextColor);
 		}
 
-		TextBlock->SetAutoWrapText(Style.bAutoWrapText || Entry.bBaseAutoWrapText);
+		const bool bEffectiveAutoWrap = Style.bOverrideAutoWrapText
+			? Style.bAutoWrapText
+			: (Style.bAutoWrapText || Entry.bBaseAutoWrapText);
+		TextBlock->SetAutoWrapText(bEffectiveAutoWrap);
 
 		FSlateFontInfo EffectiveFont = Entry.BaseFontInfo;
 		if (!EffectiveFont.FontObject)
@@ -2498,7 +2870,7 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 			const FVector2D KnownTextBounds(
 				SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : Entry.BaseSize.X,
 				SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : Entry.BaseSize.Y);
-			UIForgeControllerPrivate::ApplyAutoShrinkFont(EffectiveFont, EffectiveDisplayText, TextBlock, KnownTextBounds, Style.bAutoWrapText || Entry.bBaseAutoWrapText);
+			UIForgeControllerPrivate::ApplyAutoShrinkFont(EffectiveFont, EffectiveDisplayText, TextBlock, KnownTextBounds, bEffectiveAutoWrap);
 		}
 		TextBlock->SetFont(EffectiveFont);
 
@@ -2647,7 +3019,8 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 				FLinearColor::White,
 				false,
 				bHasHoveredMatBrush ? &HoveredMaterialBrush : nullptr,
-				bHasPressedMatBrush ? &PressedMaterialBrush : nullptr);
+				bHasPressedMatBrush ? &PressedMaterialBrush : nullptr,
+				&Entry.BasePressedPadding);
 		}
 		SyncFXLayersForElement(Entry, Style);
 		return;
@@ -2760,6 +3133,7 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 				bHasDisabledSprite ? &DisabledBrush : nullptr,
 				SafeTintColor,
 				!bHasDisabledSprite,
+				Entry.BasePressedPadding,
 				bEffectiveDisabled);
 		}
 		else
@@ -2770,7 +3144,8 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 				SafeTintColor,
 				!bHasDisabledSprite,
 				bHasHoveredSprite ? &HoveredBrush : nullptr,
-				bHasPressedSprite ? &PressedBrush : nullptr);
+				bHasPressedSprite ? &PressedBrush : nullptr,
+				&Entry.BasePressedPadding);
 		}
 		if (UProgressBar* ProgressBar = Cast<UProgressBar>(VisualWidget))
 		{
@@ -3184,18 +3559,19 @@ void UUIForgeController::RemoveElementFXLayers(FName ElementName)
 	{
 		const bool bObjectsSafe = !IsEngineExitRequested() && !IsGarbageCollecting() && UObjectInitialized();
 		UUserWidget* OwnerWidget = bObjectsSafe ? BoundWidget.Get() : nullptr;
-		UWidgetTree* Tree = IsValid(OwnerWidget) ? OwnerWidget->WidgetTree.Get() : nullptr;
+		UWidgetTree* Tree = (IsValid(OwnerWidget) && !OwnerWidget->HasAnyFlags(RF_BeginDestroyed)) ? OwnerWidget->WidgetTree.Get() : nullptr;
 		for (const FName& LayerKey : *ExistingKeys)
 		{
 			if (TObjectPtr<UImage>* FoundImg = ActiveFXLayerImages.Find(LayerKey))
 			{
-				if (bObjectsSafe && IsValid(*FoundImg))
+				if (bObjectsSafe && IsValid(*FoundImg) && !(*FoundImg)->HasAnyFlags(RF_BeginDestroyed))
 				{
 					UIForgeControllerPrivate::DiscardFXOverlayImage(*FoundImg, Tree);
 				}
 			}
 			ActiveFXLayerImages.Remove(LayerKey);
 			ActiveFXLayerMIDs.Remove(LayerKey);
+			OverlayRenderCaches.Remove(LayerKey);
 		}
 		ElementFXLayerKeys.Remove(ElementName);
 	}
@@ -3211,10 +3587,10 @@ void UUIForgeController::EmptyAllFXLayers()
 	if (!IsEngineExitRequested() && !IsGarbageCollecting() && UObjectInitialized())
 	{
 		UUserWidget* OwnerWidget = BoundWidget.Get();
-		UWidgetTree* Tree = IsValid(OwnerWidget) ? OwnerWidget->WidgetTree.Get() : nullptr;
+		UWidgetTree* Tree = (IsValid(OwnerWidget) && !OwnerWidget->HasAnyFlags(RF_BeginDestroyed)) ? OwnerWidget->WidgetTree.Get() : nullptr;
 		for (TPair<FName, TObjectPtr<UImage>>& Pair : ActiveFXLayerImages)
 		{
-			if (IsValid(Pair.Value))
+			if (IsValid(Pair.Value) && !Pair.Value->HasAnyFlags(RF_BeginDestroyed))
 			{
 				UIForgeControllerPrivate::DiscardFXOverlayImage(Pair.Value, Tree);
 			}
@@ -3222,6 +3598,7 @@ void UUIForgeController::EmptyAllFXLayers()
 	}
 	ActiveFXLayerImages.Empty();
 	ActiveFXLayerMIDs.Empty();
+	OverlayRenderCaches.Empty();
 	ElementFXLayerKeys.Empty();
 	for (TPair<FName, FUIForgeRegisteredWidget>& Pair : RegisteredElements)
 	{
@@ -3232,6 +3609,11 @@ void UUIForgeController::EmptyAllFXLayers()
 
 void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry, const FUIForgeElementStyle& Style)
 {
+	if (HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) || IsTemplate() || IsEngineExitRequested() || IsGarbageCollecting())
+	{
+		return;
+	}
+
 	UWidget* TransformWidget = Entry.TransformWidget.Get();
 	UWidget* VisualWidget = Entry.VisualWidget.Get();
 	if (!Style.bVisible || Style.FXLayers.Num() == 0 || !IsValid(TransformWidget))
@@ -3270,7 +3652,10 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 	}
 
 	UUserWidget* OwnerWidget = BoundWidget.Get();
-	if (!IsValid(OwnerWidget) || !IsValid(OwnerWidget->WidgetTree))
+	if (!IsValid(OwnerWidget) || !IsValid(OwnerWidget->WidgetTree)
+		|| OwnerWidget->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed)
+		|| OwnerWidget->IsTemplate()
+		|| OwnerWidget->WidgetTree->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed))
 	{
 		return;
 	}
@@ -3278,6 +3663,19 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 	const TArray<FName> PreviousKeys = ElementFXLayerKeys.FindRef(Entry.ElementName);
 	TArray<FName> ActiveKeys;
 	ActiveKeys.Reserve(Style.FXLayers.Num());
+
+	UWidget* OverlayTargetChild = nullptr;
+	if (IsValid(HostOverlay))
+	{
+		if (IsValid(VisualWidget) && VisualWidget->GetParent() == HostOverlay)
+		{
+			OverlayTargetChild = VisualWidget;
+		}
+		else if (TransformWidget->GetParent() == HostOverlay)
+		{
+			OverlayTargetChild = TransformWidget;
+		}
+	}
 
 	const UCanvasPanelSlot* BaseCanvasSlot = Cast<UCanvasPanelSlot>(TransformWidget->Slot);
 	const bool bAnimEnabled = (IsValid(ActiveTheme) ? ActiveTheme->bEnableMaterialAnimations : true) && Style.bEnableMaterialAnimation;
@@ -3300,7 +3698,7 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 			: nullptr;
 		UTexture2D* LayerTex = IsValid(Layer.Sprite) ? Layer.Sprite.Get() : nullptr;
 
-		// All 10 pure-motion FX layer types drive the host widget transform directly — skip overlay UImage unless a sprite/material was manually assigned.
+		// All 10 pure-motion FX layer types drive the host widget transform directly -- skip overlay UImage unless a sprite/material was manually assigned.
 		if (!Layer.bIsOverlayEffect && UIForgeControllerPrivate::IsPureMotionFXLayerType(Layer.LayerType) && !IsValid(LayerMat) && !IsValid(LayerTex))
 		{
 			continue;
@@ -3316,7 +3714,7 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 		UImage* OverlayImg = nullptr;
 		if (TObjectPtr<UImage>* ExistingImg = ActiveFXLayerImages.Find(LayerKey))
 		{
-			if (IsValid(*ExistingImg))
+			if (IsValid(*ExistingImg) && !(*ExistingImg)->HasAnyFlags(RF_BeginDestroyed))
 			{
 				OverlayImg = ExistingImg->Get();
 			}
@@ -3326,7 +3724,8 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 		{
 			const FName BaseImgName(*FString::Printf(TEXT("UIF_FXOverlay_%s_%d_%u"), *Entry.ElementName.ToString(), LayerIdx, GetTypeHash(LayerKey) & 0xFFFF));
 			const FName UniqueImgName = MakeUniqueObjectName(OwnerWidget->WidgetTree.Get(), UImage::StaticClass(), BaseImgName);
-			OverlayImg = OwnerWidget->WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), UniqueImgName);
+			// Spawn strictly transient so runtime FX overlays never dirty saved Blueprint templates or undo buffers.
+			OverlayImg = NewObject<UImage>(OwnerWidget->WidgetTree.Get(), UImage::StaticClass(), UniqueImgName, RF_Transient);
 			if (!IsValid(OverlayImg))
 			{
 				continue;
@@ -3334,23 +3733,34 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 			OverlayImg->SetVisibility(Layer.bIsOverlayEffect ? ESlateVisibility::HitTestInvisible : ESlateVisibility::SelfHitTestInvisible);
 			if (IsValid(HostCanvas))
 			{
-				HostCanvas->AddChildToCanvas(OverlayImg);
+				if (UPanelSlot* NewSlot = HostCanvas->AddChildToCanvas(OverlayImg))
+				{
+					NewSlot->SetFlags(RF_Transient);
+				}
 			}
 			else if (IsValid(HostOverlay))
 			{
 				if (UOverlaySlot* OverlaySlot = HostOverlay->AddChildToOverlay(OverlayImg))
 				{
+					OverlaySlot->SetFlags(RF_Transient);
 					OverlaySlot->SetHorizontalAlignment(HAlign_Fill);
 					OverlaySlot->SetVerticalAlignment(VAlign_Fill);
 					if (Layer.bIsOverlayEffect)
 					{
+						// Start non-negative before geometry is measured; ApplyAdaptiveOverlayLayoutAndParams clamps negative inward padding safely.
 						const FVector2D SafePad = UIForgeControllerPrivate::SanitizeOverlayPadding(Layer.OverlayPadding);
-						OverlaySlot->SetPadding(FMargin(-SafePad.X, -SafePad.Y, -SafePad.X, -SafePad.Y));
+						const float InitPadX = FMath::Max(SafePad.X, 0.0f);
+						const float InitPadY = FMath::Max(SafePad.Y, 0.0f);
+						OverlaySlot->SetPadding(FMargin(-InitPadX, -InitPadY, -InitPadX, -InitPadY));
 					}
 				}
 			}
 			ActiveFXLayerImages.Add(LayerKey, OverlayImg);
 		}
+
+		// Reset render cache on explicit sync so refreshed styles/MIDs push their full state immediately.
+		FUIForgeOverlayRenderCache& Cache = OverlayRenderCaches.FindOrAdd(LayerKey);
+		Cache = FUIForgeOverlayRenderCache();
 
 		const float SafeOpacity = FMath::IsFinite(Layer.Opacity) ? FMath::Clamp(Layer.Opacity, 0.0f, 1.0f) : 0.65f;
 		const float SafeSpeed = FMath::IsFinite(Layer.Speed) ? FMath::Clamp(Layer.Speed, 0.0f, 8.0f) : 1.0f;
@@ -3473,6 +3883,11 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 			OverlayImg->SetRenderOpacity(FMath::Clamp(BaseLayerOpacity * SafeBaseOpacity, 0.0f, 1.0f));
 		}
 
+		if (IsValid(HostOverlay))
+		{
+			UIForgeControllerPrivate::SyncOverlayChildOrder(HostOverlay, OverlayImg, OverlayTargetChild, SafeZOffset);
+		}
+
 		if (Layer.bIsOverlayEffect)
 		{
 			const FLinearColor SafeOverlayColor = SimulateColorblind(UIForgeControllerPrivate::SanitizeLinearColor(Layer.OverlayColor), ColorblindMode);
@@ -3487,7 +3902,8 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 				SafeOverlayColor,
 				SafeOpacity,
 				EffectiveLayerSpeed,
-				SafeIntensity);
+				SafeIntensity,
+				&Cache);
 		}
 		else if (IsValid(HostCanvas) && IsValid(BaseCanvasSlot))
 		{
@@ -3521,13 +3937,14 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 		{
 			if (TObjectPtr<UImage>* FoundImg = ActiveFXLayerImages.Find(OldKey))
 			{
-				if (IsValid(*FoundImg))
+				if (IsValid(*FoundImg) && !(*FoundImg)->HasAnyFlags(RF_BeginDestroyed))
 				{
 					UIForgeControllerPrivate::DiscardFXOverlayImage(*FoundImg, CleanupTree);
 				}
 			}
 			ActiveFXLayerImages.Remove(OldKey);
 			ActiveFXLayerMIDs.Remove(OldKey);
+			OverlayRenderCaches.Remove(OldKey);
 			Entry.DescendantFXLayers.Remove(OldKey);
 			Entry.TintedFXLayers.Remove(OldKey);
 		}
@@ -3549,7 +3966,8 @@ void UUIForgeController::ApplyBrushToVisualWidget(
 	const FLinearColor& TintColor,
 	bool bKeepBaseDisabledDimming,
 	const FSlateBrush* HoveredBrushOverride,
-	const FSlateBrush* PressedBrushOverride)
+	const FSlateBrush* PressedBrushOverride,
+	const FMargin* BasePressedPadding)
 {
 	if (UBorder* Border = Cast<UBorder>(VisualWidget))
 	{
@@ -3594,6 +4012,10 @@ void UUIForgeController::ApplyBrushToVisualWidget(
 				PressedBrush.TintColor = FSlateColor(FLinearColor(0.76f, 0.76f, 0.76f, 1.0f));
 			}
 			BtnStyle.SetPressed(PressedBrush);
+			if (BasePressedPadding != nullptr)
+			{
+				BtnStyle.PressedPadding = *BasePressedPadding;
+			}
 		}
 
 		FSlateBrush DisabledBrush = Brush;
@@ -3804,34 +4226,58 @@ FLinearColor UUIForgeController::SimulateColorblind(const FLinearColor& InColor,
 		return C;
 	}
 
-	float R = C.R;
-	float G = C.G;
-	float B = C.B;
+	// Preserve HDR luminance scale while running IEC 61966-2-1 sRGB transfer on [0, 1].
+	const float HdrScale = FMath::Max(1.0f, FMath::Max3(C.R, C.G, C.B));
+	const float InvHdr = 1.0f / HdrScale;
+
+	auto LinearToSRGBChannel = [](float Lin) -> float
+	{
+		const float V = FMath::IsFinite(Lin) ? FMath::Clamp(Lin, 0.0f, 1.0f) : 0.0f;
+		return (V <= 0.0031308f) ? (V * 12.92f) : (1.055f * FMath::Pow(V, 1.0f / 2.4f) - 0.055f);
+	};
+	auto SRGBToLinearChannel = [](float Srgb) -> float
+	{
+		const float V = FMath::IsFinite(Srgb) ? FMath::Clamp(Srgb, 0.0f, 1.0f) : 0.0f;
+		return (V <= 0.04045f) ? (V / 12.92f) : FMath::Pow((V + 0.055f) / 1.055f, 2.4f);
+	};
+
+	const float SR = LinearToSRGBChannel(C.R * InvHdr);
+	const float SG = LinearToSRGBChannel(C.G * InvHdr);
+	const float SB = LinearToSRGBChannel(C.B * InvHdr);
+
+	// Standard Vienot (1999) / Brettel dichromacy simulation matrices defined in sRGB space.
+	float OutSR = SR;
+	float OutSG = SG;
+	float OutSB = SB;
 	switch (Mode)
 	{
 	case EUIForgeColorblindMode::Deuteranopia:
-		R = 0.625f * C.R + 0.375f * C.G;
-		G = 0.700f * C.R + 0.300f * C.G;
-		B = 0.300f * C.G + 0.700f * C.B;
+		OutSR = 0.62500f * SR + 0.37500f * SG;
+		OutSG = 0.70000f * SR + 0.30000f * SG;
+		OutSB = 0.30000f * SG + 0.70000f * SB;
 		break;
 	case EUIForgeColorblindMode::Protanopia:
-		R = 0.567f * C.R + 0.433f * C.G;
-		G = 0.558f * C.R + 0.442f * C.G;
-		B = 0.242f * C.G + 0.758f * C.B;
+		OutSR = 0.56667f * SR + 0.43333f * SG;
+		OutSG = 0.55833f * SR + 0.44167f * SG;
+		OutSB = 0.24167f * SG + 0.75833f * SB;
 		break;
 	case EUIForgeColorblindMode::Tritanopia:
-		R = 0.950f * C.R + 0.050f * C.G;
-		G = 0.433f * C.G + 0.567f * C.B;
-		B = 0.475f * C.G + 0.525f * C.B;
+		OutSR = 0.95000f * SR + 0.05000f * SG;
+		OutSG = 0.43333f * SG + 0.56667f * SB;
+		OutSB = 0.47500f * SG + 0.52500f * SB;
 		break;
 	default:
 		break;
 	}
 
+	const float OutR = SRGBToLinearChannel(OutSR) * HdrScale;
+	const float OutG = SRGBToLinearChannel(OutSG) * HdrScale;
+	const float OutB = SRGBToLinearChannel(OutSB) * HdrScale;
+
 	return FLinearColor(
-		FMath::IsFinite(R) ? FMath::Max(0.0f, R) : C.R,
-		FMath::IsFinite(G) ? FMath::Max(0.0f, G) : C.G,
-		FMath::IsFinite(B) ? FMath::Max(0.0f, B) : C.B,
+		FMath::IsFinite(OutR) ? FMath::Max(0.0f, OutR) : C.R,
+		FMath::IsFinite(OutG) ? FMath::Max(0.0f, OutG) : C.G,
+		FMath::IsFinite(OutB) ? FMath::Max(0.0f, OutB) : C.B,
 		C.A);
 }
 

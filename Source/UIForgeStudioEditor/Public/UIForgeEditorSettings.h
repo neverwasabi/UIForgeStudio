@@ -31,7 +31,7 @@ struct UIFORGESTUDIOEDITOR_API FUIForgeScreenHierarchyEntry
 /**
  * Project/Editor settings controlling the local loopback MCP HTTP bridge for UI Forge Studio.
  */
-UCLASS(config = EditorPerProjectUserSettings, defaultconfig, meta = (DisplayName = "UI Forge Studio"))
+UCLASS(config = EditorPerProjectUserSettings, meta = (DisplayName = "UI Forge Studio"))
 class UIFORGESTUDIOEDITOR_API UUIForgeEditorSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
@@ -40,7 +40,7 @@ public:
 	UUIForgeEditorSettings();
 
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "MCP Bridge")
-	bool bEnableMCPBridge = true;
+	bool bEnableMCPBridge = false;
 
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "MCP Bridge", meta = (ClampMin = "1024", ClampMax = "65535"))
 	int32 MCPBridgePort = 19880;
@@ -73,7 +73,7 @@ public:
 	float CanvasZoom = 1.0f;
 
 	/** When true, hides the 1 -> 2 -> 3 Start Guide card at the top of the PROJECTS drawer until re-opened via the Guide button. */
-	UPROPERTY(config, EditAnywhere, Category = "UI Forge Studio")
+	UPROPERTY(config, EditAnywhere, Category = "UIForge")
 	bool bStartGuideDismissed = false;
 
 	/** Optional parent -> child screen nesting (Tooltips, Popups, Modals) displayed as a tree in the PROJECTS tab. */

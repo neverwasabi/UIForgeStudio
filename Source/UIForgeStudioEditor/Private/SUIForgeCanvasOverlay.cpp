@@ -202,6 +202,8 @@ void SUIForgeCanvasOverlay::Construct(const FArguments& InArgs)
 	OnSizeChanged = InArgs._OnSizeChanged;
 	OnDragEnded = InArgs._OnDragEnded;
 	OnDeleteElement = InArgs._OnDeleteElement;
+	OnRenameElement = InArgs._OnRenameElement;
+	OnElementContextMenu = InArgs._OnElementContextMenu;
 	OnGuidesChanged = InArgs._OnGuidesChanged;
 	OnQueryDragMetrics = InArgs._OnQueryDragMetrics;
 
@@ -929,7 +931,7 @@ FReply SUIForgeCanvasOverlay::OnPreviewMouseButtonDown(const FGeometry& MyGeomet
 	const bool bCtrlDown = MouseEvent.IsControlDown();
 	const bool bAltDown = MouseEvent.IsAltDown();
 
-	// Right-click deletes a guide directly under the cursor.
+	// Right-click deletes a guide directly under the cursor, or opens element context menu.
 	if (bIsRight)
 	{
 		if (ActiveDragMode == EDragMode::MoveVGuide || ActiveDragMode == EDragMode::MoveHGuide)
@@ -954,6 +956,24 @@ FReply SUIForgeCanvasOverlay::OnPreviewMouseButtonDown(const FGeometry& MyGeomet
 				EmitGuidesChanged();
 				return FReply::Handled();
 			}
+		}
+
+		FName HitElem = HitTestElementBody(LocalPos, bCtrlDown);
+		if (HitElem.IsNone() && !CurrentSel.IsNone())
+		{
+			if (const FUIForgeCanvasElementRect* CurRect = FindRect(CurrentSel))
+			{
+				if (HitTestHandles(LocalPos, *CurRect) != EDragMode::None)
+				{
+					HitElem = CurrentSel;
+				}
+			}
+		}
+		if (!HitElem.IsNone())
+		{
+			OnSelectElement.ExecuteIfBound(HitElem);
+			OnElementContextMenu.ExecuteIfBound(HitElem, MouseEvent.GetScreenSpacePosition());
+			return FReply::Handled();
 		}
 		return SCompoundWidget::OnPreviewMouseButtonDown(MyGeometry, MouseEvent);
 	}
@@ -1283,15 +1303,34 @@ void SUIForgeCanvasOverlay::OnMouseCaptureLost(const FCaptureLostEvent& CaptureL
 
 FReply SUIForgeCanvasOverlay::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
+	if (bPassThroughModeAttr.Get(false))
+	{
+		return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
+	}
 	const FName Sel = SelectedElementAttr.Get(NAME_None);
 	if (!bAllowInteractionAttr.Get(true) || Sel.IsNone())
 	{
 		return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
 	}
+	if (FSlateApplication::IsInitialized())
+	{
+		if (TSharedPtr<SWidget> Focused = FSlateApplication::Get().GetKeyboardFocusedWidget())
+		{
+			if (Focused->GetType().ToString().Contains(TEXT("EditableText")))
+			{
+				return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
+			}
+		}
+	}
 
 	const float Step = InKeyEvent.IsShiftDown() ? ((SnapStepPx > 1.0f) ? 1.0f : 8.0f) : SnapStepPx;
 	FVector2D Delta = FVector2D::ZeroVector;
 	const FKey Key = InKeyEvent.GetKey();
+	if (Key == EKeys::F2)
+	{
+		OnRenameElement.ExecuteIfBound(Sel);
+		return FReply::Handled();
+	}
 	if (Key == EKeys::Delete)
 	{
 		OnDeleteElement.ExecuteIfBound(Sel);

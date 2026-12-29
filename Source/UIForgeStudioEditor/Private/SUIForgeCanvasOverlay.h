@@ -57,6 +57,8 @@ DECLARE_DELEGATE_TwoParams(FOnUIForgeCanvasOffsetChanged, FName /*ElementName*/,
 DECLARE_DELEGATE_TwoParams(FOnUIForgeCanvasSizeChanged, FName /*ElementName*/, FVector2D /*NewSizeOverride*/);
 DECLARE_DELEGATE_OneParam(FOnUIForgeCanvasDragEnded, FName /*ElementName*/);
 DECLARE_DELEGATE_OneParam(FOnUIForgeCanvasDeleteElement, FName /*ElementName*/);
+DECLARE_DELEGATE_OneParam(FOnUIForgeCanvasRenameElement, FName /*ElementName*/);
+DECLARE_DELEGATE_TwoParams(FOnUIForgeCanvasContextMenu, FName /*ElementName*/, const FVector2D& /*ScreenPos*/);
 DECLARE_DELEGATE_TwoParams(FOnUIForgeCanvasGuidesChanged, const TArray<float>& /*VerticalGuideXs*/, const TArray<float>& /*HorizontalGuideYs*/);
 DECLARE_DELEGATE_RetVal_ThreeParams(bool, FOnUIForgeCanvasQueryDragMetrics, FName /*ElementName*/, FVector2D& /*OutOffset*/, FVector2D& /*OutSize*/);
 
@@ -103,6 +105,8 @@ public:
 		SLATE_EVENT(FOnUIForgeCanvasSizeChanged, OnSizeChanged)
 		SLATE_EVENT(FOnUIForgeCanvasDragEnded, OnDragEnded)
 		SLATE_EVENT(FOnUIForgeCanvasDeleteElement, OnDeleteElement)
+		SLATE_EVENT(FOnUIForgeCanvasRenameElement, OnRenameElement)
+		SLATE_EVENT(FOnUIForgeCanvasContextMenu, OnElementContextMenu)
 		SLATE_EVENT(FOnUIForgeCanvasGuidesChanged, OnGuidesChanged)
 		SLATE_EVENT(FOnUIForgeCanvasQueryDragMetrics, OnQueryDragMetrics)
 	SLATE_END_ARGS()
@@ -199,6 +203,8 @@ private:
 	FOnUIForgeCanvasSizeChanged OnSizeChanged;
 	FOnUIForgeCanvasDragEnded OnDragEnded;
 	FOnUIForgeCanvasDeleteElement OnDeleteElement;
+	FOnUIForgeCanvasRenameElement OnRenameElement;
+	FOnUIForgeCanvasContextMenu OnElementContextMenu;
 	FOnUIForgeCanvasGuidesChanged OnGuidesChanged;
 	FOnUIForgeCanvasQueryDragMetrics OnQueryDragMetrics;
 

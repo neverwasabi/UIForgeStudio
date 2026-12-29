@@ -54,7 +54,8 @@ struct FUIForgeContrastAnalyzer
 	static bool ApplyAutoOutlineFix(
 		UUIForgeThemeDataAsset* Theme,
 		FName ElementName,
-		const FUIForgeContrastResult& Result);
+		const FUIForgeContrastResult& Result,
+		bool bBroadcast = true);
 };
 
 /**
@@ -193,6 +194,7 @@ struct FUIForgeCustomOverlayPreset
 	float Opacity = 0.85f;
 	float Scale = 1.0f;
 	float Feather = 0.35f;
+	float CornerRadius = 0.0f;
 	int32 ZOffset = -1; // -1 behind widget, +1 in front
 };
 
@@ -242,7 +244,7 @@ struct FUIForgePresetCatalog
 	static const TArray<FUIForgeOverlayPresetInfo>& GetOverlayFXPresets();
 	static const TArray<FUIForgeGenrePackInfo>& GetGenrePacks();
 
-	static bool ApplyQuickPresetToStyle(FUIForgeElementStyle& Style, FName PresetId, FString& OutSummary);
+	static bool ApplyQuickPresetToStyle(FUIForgeElementStyle& Style, FName PresetId, FString& OutSummary, bool bClearMaterials = false);
 	static bool ApplyOverlayFXPresetToStyle(FUIForgeElementStyle& Style, const FName& PresetId);
 	static bool ApplyTopNav5x2PresetToStyle(FUIForgeElementStyle& Style, FString& OutSummary);
 	static int32 AutoFillButtonStateSpritesFromFolder(FUIForgeElementStyle& Style, FString& OutSummary);
@@ -263,7 +265,7 @@ struct FUIForgePresetCatalog
 	static bool UpsertCustomMotionPresets(const TArray<FUIForgeCustomMotionRecipe>& Incoming, int32& OutAdded, int32& OutUpdated, FString& OutError);
 	static bool DeleteCustomMotionPreset(FName PresetId, FString& OutError);
 	static bool ClearCustomMotionPresets(FString& OutError);
-	static bool ParseCustomMotionPresetsJson(const FString& JsonText, TArray<FUIForgeCustomMotionRecipe>& OutPresets, FString& OutError);
+	static bool ParseCustomMotionPresetsJson(const FString& JsonText, TArray<FUIForgeCustomMotionRecipe>& OutPresets, FString& OutError, bool bAllowEmpty = false);
 	static FString SerializeCustomMotionPresetsJson(const TArray<FUIForgeCustomMotionRecipe>& Presets);
 	static FString BuildMotionAgentPrompt(const FString& UserRequest, int32 Count = 3);
 	static void GenerateLocalMotionPresets(const FString& UserPrompt, int32 Count, TArray<FUIForgeCustomMotionRecipe>& OutPresets);
@@ -276,7 +278,7 @@ struct FUIForgePresetCatalog
 	static bool UpsertCustomOverlayPresets(const TArray<FUIForgeCustomOverlayPreset>& Incoming, int32& OutAdded, int32& OutUpdated, FString& OutError);
 	static bool DeleteCustomOverlayPreset(FName PresetId, FString& OutError);
 	static bool ClearCustomOverlayPresets(FString& OutError);
-	static bool ParseCustomOverlayPresetsJson(const FString& JsonText, TArray<FUIForgeCustomOverlayPreset>& OutPresets, FString& OutError);
+	static bool ParseCustomOverlayPresetsJson(const FString& JsonText, TArray<FUIForgeCustomOverlayPreset>& OutPresets, FString& OutError, bool bAllowEmpty = false, bool bValidateMaterialAsset = true);
 	static FString SerializeCustomOverlayPresetsJson(const TArray<FUIForgeCustomOverlayPreset>& Presets);
 	static FString BuildOverlayAgentPrompt(const FString& UserPrompt, int32 Count = 3);
 	static void GenerateLocalOverlayPresets(const FString& UserPrompt, int32 Count, TArray<FUIForgeCustomOverlayPreset>& OutPresets);
@@ -298,6 +300,8 @@ struct FUIForgePresetCatalog
 	static bool IsSafeUserPackageFolder(const FString& RawFolder, FString& OutNormalizedFolder);
 
 	static FString GenreToString(EUIForgeGenrePack Genre);
+	static FString GenrePackToEnumString(EUIForgeGenrePack Genre);
+	static bool StringToGenrePack(const FString& InStr, EUIForgeGenrePack& OutGenre);
 	static FString FXLayerTypeToString(EUIForgeFXLayerType Type);
 	static bool StringToFXLayerType(const FString& InStr, EUIForgeFXLayerType& OutType);
 	static FString FXBlendModeToString(EUIForgeFXBlendMode Mode);
