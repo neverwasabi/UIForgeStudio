@@ -116,6 +116,7 @@ public:
 
 	void SetElementRects(const TArray<FUIForgeCanvasElementRect>& InRects);
 	void SetActiveDragContext(FName ElementName, const FVector2D& CurrentOffset, const FVector2D& CurrentSize);
+	bool IsDragging() const { return ActiveDragMode != EDragMode::None; }
 	void SetCanvasDimensions(const FVector2D& NewDims);
 	FVector2D GetCanvasDimensions() const { return CanvasDimensions; }
 

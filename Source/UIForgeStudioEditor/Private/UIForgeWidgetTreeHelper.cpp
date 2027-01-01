@@ -878,7 +878,7 @@ bool FUIForgeWidgetTreeHelper::ScanWidgetElements(UWidgetBlueprint* WidgetBP, TS
 	{
 		if (!IsValid(W)) { return; }
 		const FString NameStr = W->GetName();
-		if (NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")))
+		if (NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")) || NameStr.StartsWith(TEXT("UIF_SliderFill_")))
 		{
 			return;
 		}
@@ -1081,7 +1081,7 @@ FUIForgeWidgetCRUDResult FUIForgeWidgetTreeHelper::AddWidget(
 			UImage* Img = Tree->ConstructWidget<UImage>(UImage::StaticClass(), NewElemName);
 			if (IsValid(Img))
 			{
-				Img->SetColorAndOpacity(Spec.FillColor.IsSet() ? Spec.FillColor.GetValue() : FLinearColor(0.22f, 0.65f, 0.88f, 0.85f));
+				Img->SetColorAndOpacity(Spec.FillColor.IsSet() ? Spec.FillColor.GetValue() : FLinearColor(0.18f, 0.20f, 0.24f, 0.85f));
 				NewWidget = Img;
 			}
 			break;

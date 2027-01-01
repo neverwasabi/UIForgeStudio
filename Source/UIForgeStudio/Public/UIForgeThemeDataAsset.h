@@ -12,6 +12,7 @@
 #include "UIForgeThemeDataAsset.generated.h"
 
 class UMaterialInterface;
+class USoundBase;
 class UUIForgeThemeDataAsset;
 struct FPropertyChangedChainEvent;
 struct FPropertyChangedEvent;
@@ -91,6 +92,66 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "03. Theme Palette & Fallbacks",
 		meta = (ToolTip = "Fallback MD_UI material applied to styled UProgressBar widgets that have no IdleMaterial or IdleSprite assigned."))
 	TObjectPtr<UMaterialInterface> DefaultProgressBarMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "Master switch for UI Forge Studio screen music and one-shot UI sound FX on this theme."))
+	bool bEnableUIAudio = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (EditCondition = "bEnableUIAudio", ClampMin = "0.0", ClampMax = "2.0",
+			ToolTip = "Master volume multiplier applied to one-shot UI sound FX."))
+	float UIAudioVolume = 0.85f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (EditCondition = "bEnableUIAudio", ClampMin = "0.0", ClampMax = "0.25",
+			ToolTip = "Subtle random pitch variation (±range) for tactile button/slider one-shots so rapid interactions never sound robotic."))
+	float UIAudioPitchJitter = 0.04f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "Optional background looping song or one-shot jingle played while this screen/theme is active."))
+	TObjectPtr<USoundBase> ScreenMusic = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "When true, ScreenMusic loops seamlessly while this screen is active (even if Looping isn't ticked on the SoundWave)."))
+	bool bLoopScreenMusic = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ClampMin = "0.0", ClampMax = "2.0",
+			ToolTip = "Volume multiplier for ScreenMusic."))
+	float ScreenMusicVolume = 0.45f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ClampMin = "0.0", ClampMax = "4.0",
+			ToolTip = "Fade-in and fade-out duration (seconds) for ScreenMusic."))
+	float ScreenMusicFadeSec = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "One-shot sound played when this screen, modal box, or tooltip opens."))
+	TObjectPtr<USoundBase> ScreenOpenSound = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "One-shot sound played when this screen, modal box, or tooltip closes."))
+	TObjectPtr<USoundBase> ScreenCloseSound = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "Default one-shot hover sound used when an interactive control has no per-element HoveredSound override."))
+	TObjectPtr<USoundBase> DefaultHoverSound = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "Default one-shot click/tap sound used when a UButton or UEditableTextBox has no per-element PressedSound override."))
+	TObjectPtr<USoundBase> DefaultClickSound = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "Default one-shot toggle sound used when a UCheckBox is toggled without a per-element PressedSound override."))
+	TObjectPtr<USoundBase> DefaultToggleSound = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "Default subtle one-shot ratchet tick sound played while dragging a USlider."))
+	TObjectPtr<USoundBase> DefaultSliderTickSound = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "04. Screen Audio (Music & UI SFX)",
+		meta = (ToolTip = "Default one-shot sound played when clicking a locked control without a per-element LockedClickSound override."))
+	TObjectPtr<USoundBase> DefaultLockedSound = nullptr;
 
 public:
 	const FUIForgeElementStyle* FindElementStyle(FName ElementName) const;

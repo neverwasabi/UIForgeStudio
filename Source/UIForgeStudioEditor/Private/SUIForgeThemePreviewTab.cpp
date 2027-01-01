@@ -1,11 +1,13 @@
 // Open-source under the MIT License. See LICENSE.
 
 #include "SUIForgeThemePreviewTab.h"
+#include "AssetImportTask.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
+#include "Components/AudioComponent.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
 #include "Components/CanvasPanel.h"
@@ -29,9 +31,12 @@
 #include "DetailsViewArgs.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
+#include "Engine/Font.h"
+#include "Engine/FontFace.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "Factories/DataAssetFactory.h"
+#include "Factories/FontFactory.h"
 #include "Factories/TextureFactory.h"
 #include "FileHelpers.h"
 #include "Framework/Application/SlateApplication.h"
@@ -242,15 +247,18 @@ namespace SUIForgeStudioPrivate
 	};
 
 	static const FThemePresetDescriptor AllThemes[] = {
-		// Demo Themes (8) — swap directly onto the active live canvas
-		{ TEXT("Neon Cyber 2026"),   TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_NeonCyber2026.DA_UIF_Theme_NeonCyber2026"),         EUIForgeGenrePack::SciFiHUD,      TEXT("EPIC"),   FLinearColor(0.13f, 0.83f, 0.93f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
-		{ TEXT("Liquid Glass"),      TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_LiquidGlass.DA_UIF_Theme_LiquidGlass"),             EUIForgeGenrePack::CozyInventory, TEXT("RARE"),   FLinearColor(0.42f, 0.78f, 1.0f, 1.0f),  false, false, EUIForgeStudioMode::MaterialLab },
-		{ TEXT("Inferno Wave"),      TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_InfernoWave.DA_UIF_Theme_InfernoWave"),             EUIForgeGenrePack::ArcadeBrawler, TEXT("MYTHIC"), FLinearColor(0.96f, 0.45f, 0.09f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
-		{ TEXT("Royal Mythic"),      TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_RoyalMythic.DA_UIF_Theme_RoyalMythic"),             EUIForgeGenrePack::ActionRPG,     TEXT("MYTHIC"), FLinearColor(0.98f, 0.78f, 0.24f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
-		{ TEXT("Fantasy RPG"),       TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_FantasyRPG.DA_UIF_Theme_FantasyRPG"),               EUIForgeGenrePack::ActionRPG,     TEXT("EPIC"),   FLinearColor(0.90f, 0.65f, 0.16f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
-		{ TEXT("Arcade Fighter"),    TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_ArcadeFighter.DA_UIF_Theme_ArcadeFighter"),         EUIForgeGenrePack::ArcadeBrawler, TEXT("EPIC"),   FLinearColor(0.94f, 0.27f, 0.27f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
-		{ TEXT("Pure Sprites 9S"),   TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_PureSprites9Slice.DA_UIF_Theme_PureSprites9Slice"), EUIForgeGenrePack::CozyInventory, TEXT("RARE"),   FLinearColor(0.13f, 0.77f, 0.37f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
-		{ TEXT("QuickStart Simple"), TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_QuickStart_Simple.DA_UIF_Theme_QuickStart_Simple"), EUIForgeGenrePack::General,       TEXT("COMMON"), FLinearColor(0.65f, 0.74f, 0.85f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab }
+		// Demo Swatches (11) — swap directly onto the active live canvas (read-only plugin demos)
+		{ TEXT("Dark Fantasy Flame"),  TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_DarkFantasy_Flame.DA_UIF_Theme_DarkFantasy_Flame"), EUIForgeGenrePack::ActionRPG,     TEXT("MYTHIC"), FLinearColor(0.98f, 0.68f, 0.22f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("Dark Fantasy Frost"),  TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_DarkFantasy_Frost.DA_UIF_Theme_DarkFantasy_Frost"), EUIForgeGenrePack::ActionRPG,     TEXT("EPIC"),   FLinearColor(0.36f, 0.85f, 1.0f, 1.0f),  false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("Dark Fantasy Void"),   TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_DarkFantasy_Void.DA_UIF_Theme_DarkFantasy_Void"),   EUIForgeGenrePack::ActionRPG,     TEXT("MYTHIC"), FLinearColor(0.76f, 0.36f, 1.0f, 1.0f),  false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("Neon Cyber 2026"),     TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_NeonCyber2026.DA_UIF_Theme_NeonCyber2026"),         EUIForgeGenrePack::SciFiHUD,      TEXT("EPIC"),   FLinearColor(0.13f, 0.83f, 0.93f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("Liquid Glass"),        TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_LiquidGlass.DA_UIF_Theme_LiquidGlass"),             EUIForgeGenrePack::CozyInventory, TEXT("RARE"),   FLinearColor(0.42f, 0.78f, 1.0f, 1.0f),  false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("Inferno Wave"),        TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_InfernoWave.DA_UIF_Theme_InfernoWave"),             EUIForgeGenrePack::ArcadeBrawler, TEXT("MYTHIC"), FLinearColor(0.96f, 0.45f, 0.09f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("Royal Mythic"),        TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_RoyalMythic.DA_UIF_Theme_RoyalMythic"),             EUIForgeGenrePack::ActionRPG,     TEXT("MYTHIC"), FLinearColor(0.98f, 0.78f, 0.24f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("Fantasy RPG"),         TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_FantasyRPG.DA_UIF_Theme_FantasyRPG"),               EUIForgeGenrePack::ActionRPG,     TEXT("EPIC"),   FLinearColor(0.90f, 0.65f, 0.16f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("Arcade Fighter"),      TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_ArcadeFighter.DA_UIF_Theme_ArcadeFighter"),         EUIForgeGenrePack::ArcadeBrawler, TEXT("EPIC"),   FLinearColor(0.94f, 0.27f, 0.27f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("Pure Sprites 9S"),     TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_PureSprites9Slice.DA_UIF_Theme_PureSprites9Slice"), EUIForgeGenrePack::CozyInventory, TEXT("RARE"),   FLinearColor(0.13f, 0.77f, 0.37f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab },
+		{ TEXT("QuickStart Simple"),   TEXT("/UIForgeStudio/Demo/DA_UIF_Theme_QuickStart_Simple.DA_UIF_Theme_QuickStart_Simple"), EUIForgeGenrePack::General,       TEXT("COMMON"), FLinearColor(0.65f, 0.74f, 0.85f, 1.0f), false, false, EUIForgeStudioMode::MaterialLab }
 	};
 
 	bool IsValidUserWidgetClass(const UClass* Candidate)
@@ -872,6 +880,7 @@ SUIForgeThemePreviewTab::~SUIForgeThemePreviewTab()
 	WidgetTreeMutatedHandle.Reset();
 
 	ResetPendingTransactions();
+	StopStudioMusicPreview();
 	if (FSlateApplication::IsInitialized())
 	{
 		if (TSharedPtr<SWindow> PickerWin = ActiveColorPickerWindow.Pin())
@@ -894,12 +903,20 @@ SUIForgeThemePreviewTab::~SUIForgeThemePreviewTab()
 		{
 			LinkScreenWin->RequestDestroyWindow();
 		}
+		if (TSharedPtr<SWindow> DupVarWin = ActiveDuplicateVariantModalWindow.Pin())
+		{
+			DupVarWin->RequestDestroyWindow();
+		}
 	}
 	ActiveColorPickerWindow.Reset();
 	ActiveMotionModalWindow.Reset();
 	ActiveOverlayModalWindow.Reset();
 	ActiveSavePresetModalWindow.Reset();
 	ActiveLinkScreenModalWindow.Reset();
+	ActiveDuplicateVariantModalWindow.Reset();
+	bComparingDefaultSkin = false;
+	SavedVariantThemeBeforeCompare = nullptr;
+	ActiveCompareDefaultTheme = nullptr;
 
 	UnbindObservedTheme();
 	if (FSlateApplication::IsInitialized())
@@ -946,6 +963,8 @@ void SUIForgeThemePreviewTab::AddReferencedObjects(FReferenceCollector& Collecto
 	Collector.AddReferencedObject(PreviewTheme);
 	Collector.AddReferencedObject(PreviewSheetTheme);
 	Collector.AddReferencedObject(SavedLiveThemeBeforeSheet);
+	Collector.AddReferencedObject(SavedVariantThemeBeforeCompare);
+	Collector.AddReferencedObject(ActiveCompareDefaultTheme);
 	Collector.AddReferencedObject(CustomWidgetClass);
 	Collector.AddReferencedObject(CustomWidgetBlueprint);
 	Collector.AddReferencedObjects(ThemeBoardMIDs);
@@ -1067,76 +1086,64 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildTopBar()
 					]
 				]
 
-				// Active UI Project Pill (clickable -> opens PROJECTS drawer)
+				// Unified Visual Context Chain: [ Project Pill ] ▸ [ Screen Dropdown ▾ ] ▸ [ SKIN: <Default | Variant> ▾ ] [ + Event ]
 				+ SWrapBox::Slot().VAlign(VAlign_Center)
 				[
-					SNew(SButton)
-					.Visibility_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return (S.IsValid() && !S->ActiveUIProjectPath.IsEmpty()) ? EVisibility::Visible : EVisibility::Collapsed; })
-					.ButtonStyle(&FUIForgeStyle::GhostButtonStyle())
-					.ContentPadding(FMargin(0.0f))
-					.ToolTipText(LOCTEXT("ActiveProjPillTip", "Active UI Project - click to manage screens & variants. '+ NEW SCREEN' saves here."))
-					.OnClicked_Lambda([WeakSelf]()
-					{
-						if (auto S = WeakSelf.Pin())
-						{
-							S->SwitchLeftDrawerTab(0);
-						}
-						return FReply::Handled();
-					})
-					[
-						SNew(SBorder)
-						.BorderImage(FUIForgeStyle::PillBrush())
-						.Padding(FMargin(8.0f, 3.0f))
-						[
-							SNew(STextBlock)
-							.Text_Lambda([WeakSelf]()
-							{
-								auto S = WeakSelf.Pin();
-								if (!S.IsValid() || S->ActiveUIProjectPath.IsEmpty()) { return FText::GetEmpty(); }
-								const FString ProjName = FPaths::GetCleanFilename(S->ActiveUIProjectPath);
-								const FString VarSuffix = S->ActiveProjectVariantName.IsEmpty() ? TEXT("") : FString::Printf(TEXT(" • %s"), *S->ActiveProjectVariantName);
-								return FText::FromString(FString::Printf(TEXT("%s%s"), *ProjName, *VarSuffix));
-							})
-							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
-							.ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentAmber()))
-						]
-					]
-				]
+					SNew(SHorizontalBox)
 
-				// Active Screen Dropdown
-				+ SWrapBox::Slot().VAlign(VAlign_Center)
-				[
-					SNew(SBox).WidthOverride(164.0f).MinDesiredHeight(28.0f)
+					// Project Pill (clickable -> opens PROJECTS drawer)
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 					[
-						SAssignNew(ScreenPickerComboBox, SComboBox<TSharedPtr<FString>>)
-						.OptionsSource(&ScreenPickerOptions)
-						.InitiallySelectedItem(SelectedScreenPickerOption)
-						.OnGenerateWidget_Lambda([](TSharedPtr<FString> Item) -> TSharedRef<SWidget>
+						SNew(SButton)
+						.Visibility_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return (S.IsValid() && !S->ActiveUIProjectPath.IsEmpty()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.ButtonStyle(&FUIForgeStyle::GhostButtonStyle())
+						.ContentPadding(FMargin(0.0f))
+						.ToolTipText(LOCTEXT("ActiveProjPillTip", "Active UI Project — click to manage shared screens & swappable skins."))
+						.OnClicked_Lambda([WeakSelf]()
 						{
-							return SNew(SBox).Padding(FMargin(6, 4))
+							if (auto S = WeakSelf.Pin())
+							{
+								S->SwitchLeftDrawerTab(0);
+							}
+							return FReply::Handled();
+						})
+						[
+							SNew(SBorder)
+							.BorderImage(FUIForgeStyle::PillBrush())
+							.Padding(FMargin(8.0f, 4.0f))
 							[
 								SNew(STextBlock)
-								.Text(FText::FromString(Item.IsValid() ? *Item : TEXT("")))
-								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 10))
-							];
-						})
-						.OnSelectionChanged_Lambda([WeakSelf](TSharedPtr<FString> Item, ESelectInfo::Type SelectInfo)
-						{
-							if (TSharedPtr<SUIForgeThemePreviewTab> Self = WeakSelf.Pin())
-							{
-								if (Item.IsValid() && SelectInfo != ESelectInfo::Direct)
+								.Text_Lambda([WeakSelf]()
 								{
-									if (Self->CustomScreenPickerOption.IsValid() && Item == Self->CustomScreenPickerOption)
-									{
-										Self->SelectedScreenPickerOption = Item;
-										return;
-									}
-									Self->SelectedScreenPickerOption = Item;
-									Self->SwitchCanvasScreen(SUIForgeStudioPrivate::ParseScreenOption(*Item));
-								}
-							}
-						})
-						.Content()
+									auto S = WeakSelf.Pin();
+									if (!S.IsValid() || S->ActiveUIProjectPath.IsEmpty()) { return FText::GetEmpty(); }
+									return FText::FromString(FPaths::GetCleanFilename(S->ActiveUIProjectPath));
+								})
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+								.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+							]
+						]
+					]
+
+					// Chevron ▸
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(5, 0)
+					[
+						SNew(STextBlock)
+						.Visibility_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return (S.IsValid() && !S->ActiveUIProjectPath.IsEmpty()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.Text(FText::FromString(TEXT("▸")))
+						.Font(FCoreStyle::GetDefaultFontStyle("Bold", 10))
+						.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+					]
+
+					// Screen Dropdown (Shared Layout WBP_* + Built-in Templates + Custom WBP Browser)
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+					[
+						SNew(SComboButton)
+						.ButtonStyle(&FUIForgeStyle::DefaultButtonStyle())
+						.ContentPadding(FMargin(9.0f, 4.0f))
+						.ToolTipText(LOCTEXT("ScreenChainTip", "Active Screen (shared WBP_* layout). Click to switch project screens, built-in templates, or browse any custom WBP_*."))
+						.OnGetMenuContent(FOnGetContent::CreateSP(this, &SUIForgeThemePreviewTab::BuildScreenContextMenuContent))
+						.ButtonContent()
 						[
 							SNew(STextBlock)
 							.Text_Lambda([WeakSelf]()
@@ -1147,55 +1154,92 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildTopBar()
 								}
 								return FText::GetEmpty();
 							})
-							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 10))
-							.ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentCyan()))
+							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+							.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
 						]
 					]
-				]
 
-				// Theme Picker
-				+ SWrapBox::Slot().VAlign(VAlign_Center)
-				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 5, 0)
+					// Chevron ▸
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(5, 0)
 					[
-						SNew(STextBlock).Text(LOCTEXT("ThemeLbl", "THEME")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+						SNew(STextBlock)
+						.Text(FText::FromString(TEXT("▸")))
+						.Font(FCoreStyle::GetDefaultFontStyle("Bold", 10))
+						.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
 					]
+
+					// Skin Dropdown Pill (Cyan = Default, Amber = Event/Variant, Muted = Read-Only Demo)
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 					[
-						SNew(SBox).MinDesiredWidth(170.0f).MaxDesiredWidth(210.0f).MinDesiredHeight(28.0f)
+						SNew(SComboButton)
+						.ButtonStyle(&FUIForgeStyle::DefaultButtonStyle())
+						.ContentPadding(FMargin(9.0f, 4.0f))
+						.ToolTipText(LOCTEXT("SkinChainTip", "Active Skin (swappable DA_UIF_Theme_*). Click to swap Default/Event skins or browse any Theme asset."))
+						.OnGetMenuContent(FOnGetContent::CreateSP(this, &SUIForgeThemePreviewTab::BuildSkinContextMenuContent))
+						.ButtonContent()
 						[
-							SNew(SObjectPropertyEntryBox)
-							.AllowedClass(UUIForgeThemeDataAsset::StaticClass())
-							.ObjectPath(this, &SUIForgeThemePreviewTab::GetThemePath)
-							.OnObjectChanged(this, &SUIForgeThemePreviewTab::OnThemePicked)
-							.AllowClear(true)
-							.DisplayUseSelected(true)
-							.DisplayBrowse(true)
+							SNew(STextBlock)
+							.Text_Lambda([WeakSelf]()
+							{
+								auto S = WeakSelf.Pin();
+								if (!S.IsValid()) { return FText::GetEmpty(); }
+								if (S->IsDemoThemeAsset())
+								{
+									return FText::FromString(FString::Printf(TEXT("SKIN: DEMO (%s)"), IsValid(S->PreviewTheme) ? *S->PreviewTheme->GetName().Replace(TEXT("DA_UIF_Theme_"), TEXT("")) : TEXT("None")));
+								}
+								if (S->bComparingDefaultSkin)
+								{
+									return LOCTEXT("SkinPreviewDefaultPill", "PREVIEW: DEFAULT");
+								}
+								if (!S->ActiveProjectVariantName.IsEmpty())
+								{
+									return FText::FromString(FString::Printf(TEXT("SKIN: %s"), *S->ActiveProjectVariantName));
+								}
+								if (!S->ActiveUIProjectPath.IsEmpty())
+								{
+									return LOCTEXT("SkinDefaultPill", "SKIN: Default");
+								}
+								return FText::FromString(IsValid(S->PreviewTheme) ? FString::Printf(TEXT("SKIN: %s"), *S->PreviewTheme->GetName().Replace(TEXT("DA_UIF_Theme_"), TEXT(""))) : TEXT("SKIN: None"));
+							})
+							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+							.ColorAndOpacity_Lambda([WeakSelf]()
+							{
+								auto S = WeakSelf.Pin();
+								if (!S.IsValid() || S->IsDemoThemeAsset())
+								{
+									return FSlateColor(FUIForgeStyle::TextMuted());
+								}
+								if (S->bComparingDefaultSkin)
+								{
+									return FSlateColor(FUIForgeStyle::AccentCyan());
+								}
+								return FSlateColor(!S->ActiveProjectVariantName.IsEmpty() ? FUIForgeStyle::AccentAmber() : FUIForgeStyle::AccentCyan());
+							})
 						]
 					]
-				]
 
-				// Custom WBP Picker
-				+ SWrapBox::Slot().VAlign(VAlign_Center)
-				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 5, 0)
+					// Inline [ + Event ] Trigger
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4, 0, 0, 0)
 					[
-						SNew(STextBlock).Text(LOCTEXT("WBPLbl", "WBP")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
-					]
-					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-					[
-						SNew(SBox).MinDesiredWidth(155.0f).MaxDesiredWidth(195.0f).MinDesiredHeight(28.0f)
-						[
-							SNew(SObjectPropertyEntryBox)
-							.AllowedClass(UWidgetBlueprint::StaticClass())
-							.ObjectPath(this, &SUIForgeThemePreviewTab::GetCustomWidgetPath)
-							.OnObjectChanged(this, &SUIForgeThemePreviewTab::OnCustomWidgetPicked)
-							.AllowClear(true)
-							.DisplayUseSelected(true)
-							.DisplayBrowse(true)
-						]
+						FUIForgeStyle::MakeActionButton(
+							LOCTEXT("TopBarPlusEventBtn", "+ Event"),
+							FUIForgeStyle::AmberButtonStyle(),
+							FUIForgeStyle::TextOnAccent(),
+							FOnClicked::CreateLambda([WeakSelf]()
+							{
+								if (auto S = WeakSelf.Pin())
+								{
+									S->OpenDuplicateVariantModal(S->ActiveUIProjectPath);
+								}
+								return FReply::Handled();
+							}),
+							TAttribute<bool>::CreateLambda([WeakSelf]()
+							{
+								auto S = WeakSelf.Pin();
+								return S.IsValid() && !S->ActiveUIProjectPath.IsEmpty() && !S->bComparingDefaultSkin;
+							}),
+							FMargin(8.0f, 4.0f), 9,
+							LOCTEXT("TopBarPlusEventTip", "Create a new Event / Variant Skin (e.g. Winter, Halloween) without altering Default or any Blueprint layout."))
 					]
 				]
 
@@ -1326,7 +1370,7 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildTopBar()
 							TAttribute<bool>::CreateLambda([WeakSelf]()
 							{
 								TSharedPtr<SUIForgeThemePreviewTab> Self = WeakSelf.Pin();
-								return Self.IsValid() && IsValid(Self->PreviewTheme) && !Self->bShowBeforeSnapshot;
+								return Self.IsValid() && IsValid(Self->PreviewTheme) && !Self->bShowBeforeSnapshot && !Self->bComparingDefaultSkin && !Self->bShowingThemeSheetOverlay;
 							}),
 							FMargin(11.0f, 6.0f), 9)
 					]
@@ -1580,6 +1624,11 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildCenterCanvasPane()
 										if (auto S = WeakSelf.Pin())
 										{
 											S->bTestClickMode = false;
+											S->StopStudioMusicPreview();
+											if (IsValid(S->ActiveController))
+											{
+												S->ActiveController->SetAllowEditorAudioPreview(false);
+											}
 											if (S->PreviewHost.IsValid() && S->SettleFramesRemaining == 0)
 											{
 												S->PreviewHost->SetVisibility(EVisibility::HitTestInvisible);
@@ -1626,6 +1675,7 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildCenterCanvasPane()
 											if (IsValid(S->ActiveController))
 											{
 												S->ActiveController->ClearAllElementManualStates();
+												S->ActiveController->SetAllowEditorAudioPreview(true);
 											}
 											S->ActivePreviewState = EUIForgePreviewState::Idle;
 										}
@@ -1892,6 +1942,13 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildCenterCanvasPane()
 			]
 		]
 
+		// Slim Contextual Event Skin Strip (collapsed on Default or Demo)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			BuildEventSkinCanvasStrip()
+		]
+
 		// Always-Live Dynamic Canvas Viewport + optional Theme-Only Sheet Overlay (HARD-CLIPPED!)
 		+ SVerticalBox::Slot()
 		.FillHeight(1.0f)
@@ -1936,7 +1993,7 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildCenterCanvasPane()
 								.ColorblindMode_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() ? S->ActiveColorblindMode : EUIForgeColorblindMode::Normal; })
 								.SafeAreaGuide_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() ? S->ActiveSafeAreaGuide : EUIForgeSafeAreaGuide::None; })
 								.SelectedElement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() ? S->SelectedElementName : NAME_None; })
-								.bAllowInteraction_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && IsValid(S->PreviewTheme) && !S->bShowBeforeSnapshot && !S->bShowingThemeSheetOverlay; })
+								.bAllowInteraction_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && IsValid(S->PreviewTheme) && !S->bShowBeforeSnapshot && !S->bComparingDefaultSkin && !S->bShowingThemeSheetOverlay; })
 								.bPassThroughMode_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->bTestClickMode; })
 								.OnSelectElement(FOnUIForgeCanvasSelectElement::CreateSP(this, &SUIForgeThemePreviewTab::HandleCanvasSelectElement))
 								.OnOffsetChanged(FOnUIForgeCanvasOffsetChanged::CreateSP(this, &SUIForgeThemePreviewTab::HandleCanvasOffsetChanged))
@@ -2061,12 +2118,49 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildRightInspectorPane()
 						]
 						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 						[
-							FUIForgeStyle::MakeBadgePill(
-								LOCTEXT("LiveBindingBadge", "LIVE BINDING"),
-								FUIForgeStyle::AccentAmber() * FLinearColor(1, 1, 1, 0.16f),
-								FUIForgeStyle::AccentAmber(),
-								FUIForgeStyle::AccentAmber() * FLinearColor(1, 1, 1, 0.45f),
-								9)
+							SNew(SBorder)
+							.BorderImage(FUIForgeStyle::PillBrush())
+							.BorderBackgroundColor_Lambda([WeakSelf]()
+							{
+								auto S = WeakSelf.Pin();
+								if (!S.IsValid() || S->IsDemoThemeAsset())
+								{
+									return FSlateColor(FUIForgeStyle::BorderSteel() * FLinearColor(1, 1, 1, 0.35f));
+								}
+								return FSlateColor((!S->ActiveProjectVariantName.IsEmpty() ? FUIForgeStyle::AccentAmber() : FUIForgeStyle::AccentCyan()) * FLinearColor(1, 1, 1, 0.18f));
+							})
+							.Padding(FMargin(8.0f, 3.0f))
+							.ToolTipText(LOCTEXT("RightScopeBadgeTip", "Style changes (colors, sprites, fonts, text, offsets, FX) save ONLY to this Theme Data Asset."))
+							[
+								SNew(STextBlock)
+								.Text_Lambda([WeakSelf]()
+								{
+									auto S = WeakSelf.Pin();
+									if (!S.IsValid() || S->IsDemoThemeAsset())
+									{
+										return LOCTEXT("ScopeReadOnlyDemo", "READ-ONLY DEMO");
+									}
+									if (S->bComparingDefaultSkin)
+									{
+										return LOCTEXT("ScopePreviewDefault", "PREVIEW: DEFAULT");
+									}
+									if (!S->ActiveProjectVariantName.IsEmpty())
+									{
+										return FText::FromString(FString::Printf(TEXT("SKIN: %s"), *S->ActiveProjectVariantName.ToUpper()));
+									}
+									return LOCTEXT("ScopeDefaultSkin", "SKIN: DEFAULT");
+								})
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+								.ColorAndOpacity_Lambda([WeakSelf]()
+								{
+									auto S = WeakSelf.Pin();
+									if (!S.IsValid() || S->IsDemoThemeAsset())
+									{
+										return FSlateColor(FUIForgeStyle::TextMuted());
+									}
+									return FSlateColor(!S->ActiveProjectVariantName.IsEmpty() ? FUIForgeStyle::AccentAmber() : FUIForgeStyle::AccentCyan());
+								})
+							]
 						]
 					]
 					// Row 1: Snapshot Controls + Adv FX
@@ -2240,9 +2334,9 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildRightInspectorPane()
 								TAttribute<bool>::CreateLambda([WeakSelf]()
 								{
 									auto S = WeakSelf.Pin();
-									if (!S.IsValid() || S->SelectedElementName.IsNone() || S->bShowBeforeSnapshot || S->bShowingThemeSheetOverlay) { return false; }
+									if (!S.IsValid() || S->SelectedElementName.IsNone() || S->bShowBeforeSnapshot || S->bComparingDefaultSkin || S->bShowingThemeSheetOverlay) { return false; }
 									if (S->CanMutateCustomWidgetTree()) { return true; }
-									return IsValid(S->PreviewTheme) && S->PreviewTheme->FindElementStyle(S->SelectedElementName) != nullptr;
+									return S->CanEditPreviewTheme() && S->PreviewTheme->FindElementStyle(S->SelectedElementName) != nullptr;
 								}),
 								FMargin(9, 4), 9,
 								LOCTEXT("DelElemTip", "Delete this widget from the custom WBP and Theme (or remove orphaned theme entry)."))
@@ -2305,7 +2399,7 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildRightInspectorPane()
 							.IsEnabled_Lambda([WeakSelf]()
 							{
 								auto S = WeakSelf.Pin();
-								return S.IsValid() && !S->bShowBeforeSnapshot;
+								return S.IsValid() && !S->bShowBeforeSnapshot && !S->bComparingDefaultSkin && !S->IsDemoThemeAsset();
 							})
 							[
 								ThemeDetailsView.IsValid()
@@ -2378,6 +2472,20 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildElementsDrawer()
 							.Text(LOCTEXT("AddStripHdrOn", "+ ADD WIDGET"))
 							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
 							.ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentCyan()))
+						]
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(5, 0, 0, 0)
+						[
+							SNew(SBorder)
+							.BorderImage(FUIForgeStyle::PillBrush())
+							.BorderBackgroundColor(FSlateColor(FUIForgeStyle::BorderSteel() * FLinearColor(1, 1, 1, 0.35f)))
+							.Padding(FMargin(6.0f, 1.5f))
+							.ToolTipText(LOCTEXT("SharedWBPBadgeTip", "Adding, deleting, or renaming widgets updates this Widget Blueprint across all skins."))
+							[
+								SNew(STextBlock)
+								.Text(LOCTEXT("SharedWBPBadge", "SHARED WBP"))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
+								.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+							]
 						]
 						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(5, 0, 0, 0)
 						[
@@ -2582,17 +2690,17 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildMaterialsDrawer()
 		]
 	];
 
-	// Mode pills: Materials | Sprites
-	auto MakeTypePill = [WeakSelf](const FText& Label, bool bSprites) -> TSharedRef<SWidget>
+	// Mode pills: Materials | Sprites | Audio
+	auto MakeTypePill = [WeakSelf](const FText& Label, EUIForgeAssetLibraryTab TabMode) -> TSharedRef<SWidget>
 	{
 		return SNew(SButton)
 			.ButtonStyle(&FUIForgeStyle::DefaultButtonStyle())
-			.ContentPadding(FMargin(10.0f, 4.0f))
-			.OnClicked_Lambda([WeakSelf, bSprites]()
+			.ContentPadding(FMargin(9.0f, 4.0f))
+			.OnClicked_Lambda([WeakSelf, TabMode]()
 			{
 				if (TSharedPtr<SUIForgeThemePreviewTab> Self = WeakSelf.Pin())
 				{
-					Self->bAssetsShowSprites = bSprites;
+					Self->ActiveAssetTab = TabMode;
 					Self->AssetsPageIndex = 0;
 					Self->RebuildMaterialSwatches();
 				}
@@ -2602,10 +2710,10 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildMaterialsDrawer()
 				SNew(STextBlock)
 				.Text(Label)
 				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
-				.ColorAndOpacity_Lambda([WeakSelf, bSprites]()
+				.ColorAndOpacity_Lambda([WeakSelf, TabMode]()
 				{
 					TSharedPtr<SUIForgeThemePreviewTab> Self = WeakSelf.Pin();
-					return FSlateColor((Self.IsValid() && Self->bAssetsShowSprites == bSprites) ? FUIForgeStyle::AccentCyan() : FUIForgeStyle::TextMuted());
+					return FSlateColor((Self.IsValid() && Self->ActiveAssetTab == TabMode) ? FUIForgeStyle::AccentCyan() : FUIForgeStyle::TextMuted());
 				})
 			];
 	};
@@ -2641,15 +2749,20 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildMaterialsDrawer()
 	Root->AddSlot().AutoHeight().Padding(2, 0, 2, 5)
 	[
 		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0) [ MakeTypePill(LOCTEXT("SubMats", "Materials"), false) ]
-		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0) [ MakeTypePill(LOCTEXT("SubMats", "Materials"), EUIForgeAssetLibraryTab::Materials) ]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 4, 0)
 		[
 			FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoMatsPill", "MATERIALS / SHADERS: Animated or stylized UI shader materials. Click a swatch to assign it as IdleMaterial on the selected widget."))
 		]
-		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0) [ MakeTypePill(LOCTEXT("SubSprites", "Sprites"), true) ]
-		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0) [ MakeTypePill(LOCTEXT("SubSprites", "Sprites"), EUIForgeAssetLibraryTab::Sprites) ]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 4, 0)
 		[
 			FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoSpritesPill", "SPRITES / TEXTURES: PNG and Texture2D UI art. Click a swatch to assign it to the selected widget (enable Clear IdleMaterial below to show the crisp PNG)."))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0) [ MakeTypePill(LOCTEXT("SubAudio", "Audio"), EUIForgeAssetLibraryTab::Audio) ]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+		[
+			FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoAudioPill", "AUDIO / SFX & MUSIC: Browse SoundWaves, SoundCues, and MetaSounds. Preview live with Play and assign directly as Click, Hover, Open, or Screen Music."))
 		]
 		+ SHorizontalBox::Slot().FillWidth(1.0f) [ SNullWidget::NullWidget ]
 		+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0) [ MakeScopePill(LOCTEXT("ScPlugin", "Plugin"), EUIForgeAssetScope::Plugin) ]
@@ -2664,7 +2777,7 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildMaterialsDrawer()
 		.Visibility_Lambda([WeakSelf]()
 		{
 			TSharedPtr<SUIForgeThemePreviewTab> Self = WeakSelf.Pin();
-			return (Self.IsValid() && Self->bAssetsShowSprites) ? EVisibility::Visible : EVisibility::Collapsed;
+			return (Self.IsValid() && Self->ActiveAssetTab == EUIForgeAssetLibraryTab::Sprites) ? EVisibility::Visible : EVisibility::Collapsed;
 		})
 		[
 			SNew(SCheckBox)
@@ -2880,7 +2993,211 @@ void SUIForgeThemePreviewTab::RebuildMaterialSwatches()
 
 	TWeakPtr<SUIForgeThemePreviewTab> WeakSelf = SharedThis(this);
 
-	if (bAssetsShowSprites)
+	if (ActiveAssetTab == EUIForgeAssetLibraryTab::Audio)
+	{
+		if (!bAudioCacheValid || CachedAudioScope != ActiveAssetScope)
+		{
+			CachedAudioPaths.Reset();
+			FAssetRegistryModule& ARM = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
+			FARFilter Filter;
+			Filter.ClassPaths.Add(USoundBase::StaticClass()->GetClassPathName());
+			Filter.bRecursiveClasses = true;
+			Filter.bRecursivePaths = true;
+			if (ActiveAssetScope == EUIForgeAssetScope::Plugin)
+			{
+				Filter.PackagePaths.Add(TEXT("/UIForgeStudio/Audio"));
+			}
+			else if (ActiveAssetScope == EUIForgeAssetScope::Project)
+			{
+				Filter.PackagePaths.Add(TEXT("/Game"));
+			}
+			else
+			{
+				Filter.PackagePaths.Add(TEXT("/UIForgeStudio/Audio"));
+				Filter.PackagePaths.Add(TEXT("/Game"));
+			}
+			TArray<FAssetData> FoundSounds;
+			ARM.Get().GetAssets(Filter, FoundSounds);
+			FoundSounds.Sort([](const FAssetData& A, const FAssetData& B) { return A.AssetName.LexicalLess(B.AssetName); });
+			for (const FAssetData& AD : FoundSounds)
+			{
+				CachedAudioPaths.Add(AD.GetObjectPathString());
+				if (CachedAudioPaths.Num() >= 512) { break; }
+			}
+			CachedAudioScope = ActiveAssetScope;
+			bAudioCacheValid = true;
+		}
+
+		TArray<FString> MatchingAudio;
+		for (const FString& Path : CachedAudioPaths)
+		{
+			const FString ShortName = FPackageName::GetShortName(Path);
+			if (!MaterialSearchText.IsEmpty() && !ShortName.Contains(MaterialSearchText, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+			MatchingAudio.Add(Path);
+		}
+		const int32 TotalMatching = MatchingAudio.Num();
+		LastAssetsTotalMatching = TotalMatching;
+		const int32 PageSize = FMath::Max(1, AssetsPageSize);
+		const int32 TotalPages = FMath::Max(1, FMath::DivideAndRoundUp(TotalMatching, PageSize));
+		AssetsPageIndex = FMath::Clamp(AssetsPageIndex, 0, TotalPages - 1);
+		const int32 StartIdx = bAssetsShowAll ? 0 : (AssetsPageIndex * PageSize);
+		const int32 EndIdx = bAssetsShowAll ? FMath::Min(TotalMatching, 240) : FMath::Min(StartIdx + PageSize, TotalMatching);
+
+		for (int32 Idx = StartIdx; Idx < EndIdx; ++Idx)
+		{
+			const FString ObjPath = MatchingAudio[Idx];
+			const FString ShortName = FPackageName::GetShortName(ObjPath);
+			const bool bIsPluginSnd = ObjPath.StartsWith(TEXT("/UIForgeStudio/"));
+			const bool bIsMusicName = ShortName.StartsWith(TEXT("MUS_"), ESearchCase::IgnoreCase) || ShortName.Contains(TEXT("Loop"), ESearchCase::IgnoreCase);
+
+			MaterialSwatchGrid->AddSlot().Padding(2.0f)
+			[
+				SNew(SBox).WidthOverride(332.0f)
+				[
+					SNew(SBorder)
+					.BorderImage(FUIForgeStyle::DarkWellBrush())
+					.Padding(FMargin(7.0f, 5.0f))
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 5, 0)
+						[
+							FUIForgeStyle::MakeActionButton(
+								LOCTEXT("AudPlayGlyph", "▶"),
+								FUIForgeStyle::CyanButtonStyle(),
+								FUIForgeStyle::TextOnAccent(),
+								FOnClicked::CreateLambda([WeakSelf, ObjPath, bIsMusicName]()
+								{
+									if (auto S = WeakSelf.Pin())
+									{
+										if (USoundBase* Snd = LoadObject<USoundBase>(nullptr, *ObjPath))
+										{
+											S->AuditionSound(Snd, bIsMusicName);
+										}
+									}
+									return FReply::Handled();
+								}),
+								true, FMargin(6, 2), 8, LOCTEXT("AudPlayTip", "Preview this sound live."))
+						]
+						+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center).Padding(0, 0, 4, 0)
+						[
+							SNew(SVerticalBox)
+							+ SVerticalBox::Slot().AutoHeight()
+							[
+								SNew(STextBlock)
+								.Text(FText::FromString(ShortName))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+								.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+								.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+								.ToolTipText(FText::FromString(ObjPath))
+							]
+							+ SVerticalBox::Slot().AutoHeight()
+							[
+								SNew(STextBlock)
+								.Text(bIsPluginSnd ? LOCTEXT("SndSrcPlugin", "PLUGIN • Starter SFX") : LOCTEXT("SndSrcGame", "GAME • Project Audio"))
+								.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
+								.ColorAndOpacity(FSlateColor(bIsPluginSnd ? FUIForgeStyle::AccentCyan() : FUIForgeStyle::TextMuted()))
+							]
+						]
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(2, 0)
+						[
+							FUIForgeStyle::MakeActionButton(
+								LOCTEXT("AudSetClick", "Click"),
+								FUIForgeStyle::DefaultButtonStyle(),
+								FUIForgeStyle::TextPrimary(),
+								FOnClicked::CreateLambda([WeakSelf, ObjPath]()
+								{
+									if (auto S = WeakSelf.Pin(); S.IsValid() && S->CanEditPreviewTheme())
+									{
+										if (USoundBase* Snd = LoadObject<USoundBase>(nullptr, *ObjPath))
+										{
+											if (!S->SelectedElementName.IsNone())
+											{
+												FScopedTransaction Tx(LOCTEXT("SetElemClickSndTx", "UI Forge: Assign Element Click Sound"));
+												S->PreviewTheme->Modify();
+												if (auto* St = S->EnsureSelectedStyleMutable()) { St->PressedSound = Snd; S->NotifyThemeEdited(false); S->ShowStudioToast(FText::Format(LOCTEXT("AssignedClickToast", "Assigned {0} to Click/Tap."), FText::FromString(Snd->GetName())), true); }
+												else { Tx.Cancel(); }
+											}
+											else
+											{
+												FScopedTransaction Tx(LOCTEXT("SetDefClickSndTx", "UI Forge: Assign Default Click Sound"));
+												S->PreviewTheme->Modify();
+												S->PreviewTheme->DefaultClickSound = Snd;
+												S->NotifyThemeEdited(false);
+												S->ShowStudioToast(FText::Format(LOCTEXT("AssignedDefClickToast", "Assigned {0} as Theme Default Click."), FText::FromString(Snd->GetName())), true);
+											}
+										}
+									}
+									return FReply::Handled();
+								}),
+								TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+								FMargin(5, 2), 8, LOCTEXT("AudSetClickTip", "Assign as Selected Element Click/Tap sound (or Theme Default Click if nothing is selected)."))
+						]
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(2, 0)
+						[
+							FUIForgeStyle::MakeActionButton(
+								LOCTEXT("AudSetOpen", "Open"),
+								FUIForgeStyle::DefaultButtonStyle(),
+								FUIForgeStyle::AccentAmber(),
+								FOnClicked::CreateLambda([WeakSelf, ObjPath]()
+								{
+									if (auto S = WeakSelf.Pin(); S.IsValid() && S->CanEditPreviewTheme())
+									{
+										if (USoundBase* Snd = LoadObject<USoundBase>(nullptr, *ObjPath))
+										{
+											FScopedTransaction Tx(LOCTEXT("SetOpenSndTx", "UI Forge: Assign Screen Open Sound"));
+											S->PreviewTheme->Modify();
+											S->PreviewTheme->ScreenOpenSound = Snd;
+											S->NotifyThemeEdited(false);
+											S->ShowStudioToast(FText::Format(LOCTEXT("AssignedOpenToast", "Assigned {0} as Screen/Box Open Sound."), FText::FromString(Snd->GetName())), true);
+										}
+									}
+									return FReply::Handled();
+								}),
+								TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+								FMargin(5, 2), 8, LOCTEXT("AudSetOpenTip", "Assign as this Screen / Popup / Tooltip Open Sound."))
+						]
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(2, 0)
+						[
+							FUIForgeStyle::MakeActionButton(
+								LOCTEXT("AudSetBGM", "BGM"),
+								FUIForgeStyle::DefaultButtonStyle(),
+								FUIForgeStyle::StatusGreen(),
+								FOnClicked::CreateLambda([WeakSelf, ObjPath]()
+								{
+									if (auto S = WeakSelf.Pin(); S.IsValid() && S->CanEditPreviewTheme())
+									{
+										if (USoundBase* Snd = LoadObject<USoundBase>(nullptr, *ObjPath))
+										{
+											FScopedTransaction Tx(LOCTEXT("SetBGMSndTx", "UI Forge: Assign Screen Music"));
+											S->PreviewTheme->Modify();
+											S->PreviewTheme->ScreenMusic = Snd;
+											S->NotifyThemeEdited(false);
+											S->ShowStudioToast(FText::Format(LOCTEXT("AssignedBGMToast", "Assigned {0} as Screen Music."), FText::FromString(Snd->GetName())), true);
+										}
+									}
+									return FReply::Handled();
+								}),
+								TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+								FMargin(5, 2), 8, LOCTEXT("AudSetBGMTip", "Assign as this Screen's background looping music / jingle."))
+						]
+					]
+				]
+			];
+		}
+
+		if (MaterialFooterText.IsValid())
+		{
+			MaterialFooterText->SetText(TotalMatching == 0
+				? LOCTEXT("AudioCountZero", "0 audio assets")
+				: FText::FromString(FString::Printf(TEXT("Showing %d–%d of %d audio assets"), StartIdx + 1, EndIdx, TotalMatching)));
+		}
+		return;
+	}
+
+	if (ActiveAssetTab == EUIForgeAssetLibraryTab::Sprites)
 	{
 		if (!bTextureCacheValid || CachedTextureScope != ActiveAssetScope)
 		{
@@ -3584,7 +3901,7 @@ void SUIForgeThemePreviewTab::RebuildWidgetTreeList()
 	{
 		if (!IsValid(W)) { return; }
 		const FString NameStr = W->GetName();
-		if (NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")))
+		if (NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")) || NameStr.StartsWith(TEXT("UIF_SliderFill_")))
 		{
 			return;
 		}
@@ -4343,23 +4660,37 @@ void SUIForgeThemePreviewTab::RebuildThemesPanel()
 					}
 					ProjBody->AddSlot().AutoHeight().Padding(0, 0, 0, 5) [ ActionWrap ];
 
-					// Clickable screen rows rendered as an indented parent -> child tree (Tooltips / Popups / Modals)
+					// Section 1: 1. SCREENS (Shared Layouts) + [+ New]
 					if (Proj.ScreenWBPs.Num() > 0)
 					{
 						TSharedRef<SVerticalBox> ScreensList = SNew(SVerticalBox);
-						ScreensList->AddSlot().AutoHeight().Padding(0, 0, 0, 2)
+						ScreensList->AddSlot().AutoHeight().Padding(0, 2, 0, 3)
 						[
 							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+								[
+									SNew(STextBlock)
+									.Text(LOCTEXT("ProjScreensMiniHdr", "1. SCREENS (Shared Layouts)"))
+									.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
+									.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+								]
+								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(5, 0, 0, 0)
+								[
+									FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoScreenHierarchy", "Nest popups & tooltips under the screen that triggers them. Editing layout here updates the shared Widget Blueprint across all skins."))
+								]
+							]
 							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 							[
-								SNew(STextBlock)
-								.Text(LOCTEXT("ProjScreensMiniHdr", "SCREENS"))
-								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
-								.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
-							]
-							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(5, 0, 0, 0)
-							[
-								FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoScreenHierarchy", "Nest popups & tooltips under the screen that triggers them. Click a row to open, +Link to nest an existing screen, or +Popup to create one."))
+								FUIForgeStyle::MakeActionButton(
+									LOCTEXT("ProjScreensPlusNew", "+ New"),
+									FUIForgeStyle::GreenButtonStyle(),
+									FUIForgeStyle::TextOnAccent(),
+									FOnClicked::CreateSP(this, &SUIForgeThemePreviewTab::HandleNewScreenClicked),
+									true, FMargin(6, 2), 8,
+									LOCTEXT("ProjScreensPlusNewTip", "Create a new shared WBP_* layout + Default Theme inside this project."))
 							]
 						];
 
@@ -4554,15 +4885,52 @@ void SUIForgeThemePreviewTab::RebuildThemesPanel()
 						ProjBody->AddSlot().AutoHeight().Padding(0, 0, 0, 6) [ ScreensList ];
 					}
 
-					// Variant chips + Duplicate as Variant…
+					// Section 2: 2. SKINS (Swappable Themes) + [+ Event] + helper line
+					ProjBody->AddSlot().AutoHeight().Padding(0, 4, 0, 3)
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+							[
+								SNew(STextBlock)
+								.Text(LOCTEXT("ProjSkinsMiniHdr", "2. SKINS (Swappable Themes)"))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
+								.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+							]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(5, 0, 0, 0)
+							[
+								FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoSkinsSec", "Each skin is a Theme Data Asset pack (Default or /Variants/<Event>/). Swapping skins changes colors, sprites, fonts & FX while Blueprint layouts stay untouched."))
+							]
+						]
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+						[
+							FUIForgeStyle::MakeActionButton(
+								LOCTEXT("DupAsVarBtn", "+ Event"),
+								FUIForgeStyle::AmberButtonStyle(),
+								FUIForgeStyle::TextOnAccent(),
+								FOnClicked::CreateLambda([WeakSelf, Root = Proj.RootPath]()
+								{
+									if (auto S = WeakSelf.Pin()) { S->OpenDuplicateVariantModal(Root); }
+									return FReply::Handled();
+								}),
+								TAttribute<bool>::CreateLambda([WeakSelf, bHasDefaultThemes]() { auto S = WeakSelf.Pin(); return S.IsValid() && bHasDefaultThemes && !S->bComparingDefaultSkin && !S->bShowBeforeSnapshot; }),
+								FMargin(6, 2), 8,
+								bHasDefaultThemes
+									? LOCTEXT("DupAsVarTipEnabled", "Create a new Event / Variant Skin folder (e.g. Winter, Halloween) without modifying Default.")
+									: LOCTEXT("DupAsVarTipDisabled", "Add a screen/theme first, then create Event Skins."))
+						]
+					];
 					TSharedRef<SWrapBox> VariantWrap = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4, 3));
 					auto AddVarChip = [WeakSelf, &VariantWrap](const FString& VarName, const FString& DisplayLabel, bool bSelected)
 					{
+						const bool bIsDefaultChip = VarName.IsEmpty();
 						VariantWrap->AddSlot()
 						[
 							FUIForgeStyle::MakeActionButton(
 								FText::FromString(DisplayLabel),
-								bSelected ? FUIForgeStyle::CyanButtonStyle() : FUIForgeStyle::DefaultButtonStyle(),
+								bSelected ? (bIsDefaultChip ? FUIForgeStyle::CyanButtonStyle() : FUIForgeStyle::AmberButtonStyle()) : FUIForgeStyle::DefaultButtonStyle(),
 								bSelected ? FUIForgeStyle::TextOnAccent() : FUIForgeStyle::TextPrimary(),
 								FOnClicked::CreateLambda([WeakSelf, VarName]()
 								{
@@ -4577,24 +4945,14 @@ void SUIForgeThemePreviewTab::RebuildThemesPanel()
 					{
 						AddVarChip(Var, Var, ActiveProjectVariantName == Var);
 					}
-					VariantWrap->AddSlot()
-					[
-						FUIForgeStyle::MakeActionButton(
-							LOCTEXT("DupAsVarBtn", "Duplicate as Variant…"),
-							FUIForgeStyle::AmberButtonStyle(),
-							FUIForgeStyle::TextOnAccent(),
-							FOnClicked::CreateLambda([WeakSelf, Root = Proj.RootPath]()
-							{
-								if (auto S = WeakSelf.Pin()) { S->OpenDuplicateVariantModal(Root); }
-								return FReply::Handled();
-							}),
-							bHasDefaultThemes,
-							FMargin(7, 2), 9,
-							bHasDefaultThemes
-								? LOCTEXT("DupAsVarTipEnabled", "Duplicate default themes into a new Event Variant folder (e.g. Halloween).")
-								: LOCTEXT("DupAsVarTipDisabled", "Add a screen/theme first, then duplicate for events like Halloween."))
-					];
 					ProjBody->AddSlot().AutoHeight() [ VariantWrap ];
+					ProjBody->AddSlot().AutoHeight().Padding(0, 3, 0, 0)
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("SkinsSwapHelper", "Swaps visuals only — Blueprints stay untouched."))
+						.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
+						.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+					];
 				}
 
 				ThemesBodyContainer->AddSlot().AutoHeight().Padding(0, 0, 0, 6)
@@ -4626,14 +4984,14 @@ void SUIForgeThemePreviewTab::RebuildThemesPanel()
 			})
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(FString::Printf(TEXT("%s DEMO THEMES (8)"), bShowDemoThemes ? TEXT("v") : TEXT(">"))))
+				.Text(FText::FromString(FString::Printf(TEXT("%s Demo Swatches (Read-Only) (11)"), bShowDemoThemes ? TEXT("v") : TEXT(">"))))
 				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
 				.ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentCyan()))
 			]
 		]
 		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(5, 0, 0, 0)
 		[
-			FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoDemoThemes", "DEMO THEMES: 8 built-in showcase themes you can apply live to test colors, materials, and borders. Collapsed by default so you do not accidentally replace your project theme."))
+			FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoDemoThemes", "DEMO SWATCHES (Read-Only): 11 built-in showcase themes (including Dark Fantasy Flame, Frost & Void) you can preview live. Collapsed by default so you never confuse them with your project skins."))
 		]
 	];
 	if (bShowDemoThemes)
@@ -4695,6 +5053,10 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 					]
 				], FMargin(12, 10))
 		];
+		SelectedElementCardsContainer->AddSlot().AutoHeight().Padding(0, 6, 0, 0)
+		[
+			BuildScreenAudioCard(EmptyWeakSelf)
+		];
 		SelectedElementCardsContainer->SlatePrepass(1.0f);
 		return;
 	}
@@ -4724,6 +5086,9 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 		: nullptr;
 	const bool bSelIsText = IsSelectedElementText();
 	const bool bSelIsButton = IsValid(SelectedWidgetPtr) && SelectedWidgetPtr->IsA<UButton>();
+	const bool bSelIsCheckBox = IsValid(SelectedWidgetPtr) && SelectedWidgetPtr->IsA<UCheckBox>();
+	const bool bSelIsSlider = IsValid(SelectedWidgetPtr) && SelectedWidgetPtr->IsA<USlider>();
+	const bool bSelIsTextInput = IsValid(SelectedWidgetPtr) && SelectedWidgetPtr->IsA<UEditableTextBox>();
 	const bool bSelIsProgressBar = IsValid(SelectedWidgetPtr) && SelectedWidgetPtr->IsA<UProgressBar>();
 	const bool bSelIsImageOrBorder = IsValid(SelectedWidgetPtr) && (SelectedWidgetPtr->IsA<UImage>() || SelectedWidgetPtr->IsA<UBorder>());
 	const bool bSelHasLegacyBtnSprites = Style && (
@@ -4731,8 +5096,8 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 		|| IsValid(Style->ActiveSprite) || IsValid(Style->ActiveHoveredSprite) || IsValid(Style->ActivePressedSprite) || IsValid(Style->ActiveDisabledSprite));
 	const bool bShowQuickSwapCard = !bSelIsText;
 	const bool bShowColorHueCard = !bSelIsText;
-	const bool bShowBtnStatesCard = bSelIsButton || (!bSelIsText && !bSelIsImageOrBorder && ShouldShowButtonStatesCard());
-	const bool bShowAudioCard = bAdvancedFXMode && bSelIsButton;
+	const bool bShowBtnStatesCard = bSelIsButton || bSelIsCheckBox || bSelIsSlider || bSelIsTextInput || (!bSelIsText && !bSelIsImageOrBorder && ShouldShowButtonStatesCard());
+	const bool bShowAudioCard = bSelIsButton || bSelIsCheckBox || bSelIsSlider || bSelIsTextInput;
 
 	// 1. State Preview Tabs (IDLE / HOVER / PRESSED / DISABLED + independent ACTIVE toggle)
 	auto MakeStateBtn = [WeakSelf](const FText& Label, EUIForgePreviewState State) -> TSharedRef<SWidget>
@@ -4795,15 +5160,19 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(2, 0, 0, 0) [ ActiveToggleBtn ]
 	];
 
-	// 2. TEXT EDITOR Card (auto-shown for UTextBlock or text-styled elements)
-	if (IsSelectedElementText())
+	// 2. TEXT EDITOR Card (auto-shown for UTextBlock, UEditableTextBox, or text-styled elements)
+	if (bSelIsText || bSelIsTextInput)
 	{
 		const FUIForgeContrastResult* CR = ContrastResultsMap.Find(SelectedElementName);
-		const bool bLowContrast = (CR && CR->bIsLowContrast);
+		const bool bLowContrast = bSelIsText && (CR && CR->bIsLowContrast);
+		const FName TextFallbackGroup = bSelIsTextInput ? FName(TEXT("06. Inputs & Controls")) : FName(TEXT("05. Text Labels"));
 
-		// H4: Pull live UTextBlock defaults when Theme override flags are false instead of hardcoded 18/white.
+		// H4: Pull live UTextBlock / UEditableTextBox defaults when Theme override flags are false instead of hardcoded 18/white.
 		const UTextBlock* LiveTB = (IsValid(PreviewWidget) && IsValid(PreviewWidget->WidgetTree))
 			? Cast<UTextBlock>(PreviewWidget->WidgetTree->FindWidget(SelectedElementName))
+			: nullptr;
+		const UEditableTextBox* LiveETB = (IsValid(PreviewWidget) && IsValid(PreviewWidget->WidgetTree))
+			? Cast<UEditableTextBox>(PreviewWidget->WidgetTree->FindWidget(SelectedElementName))
 			: nullptr;
 		int32 LiveFontSize = 18;
 		int32 LiveOutlineSize = 0;
@@ -4821,25 +5190,47 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 				LiveJustify = static_cast<ETextJustify::Type>(JustProp->GetPropertyValue_InContainer(LiveTB));
 			}
 		}
+		else if (IsValid(LiveETB))
+		{
+#if (ENGINE_MAJOR_VERSION > 5) || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 9)
+			const FEditableTextBoxStyle& ETBStyle = LiveETB->GetWidgetStyle();
+#else
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			const FEditableTextBoxStyle& ETBStyle = LiveETB->WidgetStyle;
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
+			const FSlateFontInfo LiveFont = ETBStyle.TextStyle.Font;
+			LiveFontSize = FMath::Clamp(FMath::RoundToInt(LiveFont.Size), 6, 140);
+			LiveOutlineSize = FMath::Clamp(LiveFont.OutlineSettings.OutlineSize, 0, 12);
+			if (ETBStyle.TextStyle.ColorAndOpacity.IsColorSpecified())
+			{
+				LiveTextColor = ETBStyle.TextStyle.ColorAndOpacity.GetSpecifiedColor();
+			}
+			else if (ETBStyle.ForegroundColor.IsColorSpecified())
+			{
+				LiveTextColor = ETBStyle.ForegroundColor.GetSpecifiedColor();
+			}
+			LiveJustify = LiveETB->GetJustification();
+		}
 
 		const int32 CurFontSize = (Style && Style->bOverrideFontSize) ? Style->FontSize : LiveFontSize;
 		const int32 CurOutline = (Style && Style->bOverrideTextOutline) ? Style->OutlineSize : LiveOutlineSize;
 		const FLinearColor CurTextColor = (Style && Style->bOverrideTextColor) ? Style->TextColor : LiveTextColor;
 		const ETextJustify::Type CurJustify = (Style && Style->bOverrideJustification) ? Style->TextJustification.GetValue() : LiveJustify;
 
-		auto MakeColorChip = [WeakSelf, CurTextColor](const FLinearColor& SwatchCol) -> TSharedRef<SWidget>
+		auto MakeColorChip = [WeakSelf, CurTextColor, TextFallbackGroup](const FLinearColor& SwatchCol) -> TSharedRef<SWidget>
 		{
 			const bool bIsActiveColor = CurTextColor.Equals(SwatchCol, 0.05f);
 			return SNew(SButton)
 				.ButtonStyle(&FUIForgeStyle::GhostButtonStyle())
 				.ContentPadding(FMargin(2))
-				.OnClicked_Lambda([WeakSelf, SwatchCol]()
+				.OnClicked_Lambda([WeakSelf, SwatchCol, TextFallbackGroup]()
 				{
 					auto Self = WeakSelf.Pin();
 					if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return FReply::Handled(); }
 					FScopedTransaction Tx(LOCTEXT("SetTxtColor", "UI Forge: Set Text Color"));
 					Self->PreviewTheme->Modify();
-					if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+					if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TextFallbackGroup))
 					{
 						S->bOverrideTextColor = true;
 						S->TextColor = SwatchCol;
@@ -4862,20 +5253,20 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 				];
 		};
 
-		auto MakeAlignBtn = [WeakSelf, CurJustify](const FText& Label, ETextJustify::Type Align) -> TSharedRef<SWidget>
+		auto MakeAlignBtn = [WeakSelf, CurJustify, TextFallbackGroup](const FText& Label, ETextJustify::Type Align) -> TSharedRef<SWidget>
 		{
 			const bool bActive = (CurJustify == Align);
 			return FUIForgeStyle::MakeActionButton(
 				Label,
 				bActive ? FUIForgeStyle::CyanButtonStyle() : FUIForgeStyle::DefaultButtonStyle(),
 				bActive ? FUIForgeStyle::TextOnAccent() : FUIForgeStyle::TextPrimary(),
-				FOnClicked::CreateLambda([WeakSelf, Align]()
+				FOnClicked::CreateLambda([WeakSelf, Align, TextFallbackGroup]()
 				{
 					auto Self = WeakSelf.Pin();
 					if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return FReply::Handled(); }
 					FScopedTransaction Tx(LOCTEXT("SetTxtAlign", "UI Forge: Set Text Alignment"));
 					Self->PreviewTheme->Modify();
-					if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+					if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TextFallbackGroup))
 					{
 						S->bOverrideJustification = true;
 						S->TextJustification = Align;
@@ -4894,7 +5285,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 			.Font(FCoreStyle::GetDefaultFontStyle("Regular", 10))
 			.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme() && !S->bPseudoLocEnabled; })
 			.Text(GetSelectedTextDisplayValue())
-			.OnTextChanged_Lambda([WeakSelf, TargetTextElem](const FText& NewText)
+			.OnTextChanged_Lambda([WeakSelf, TargetTextElem, TextFallbackGroup](const FText& NewText)
 			{
 				auto Self = WeakSelf.Pin();
 				if (!Self.IsValid() || Self->bPseudoLocEnabled || !Self->CanEditPreviewTheme() || TargetTextElem.IsNone()) { return; }
@@ -4903,7 +5294,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 					Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditInlineText", "UI Forge: Edit Text"));
 					Self->PreviewTheme->Modify();
 				}
-				if (FUIForgeElementStyle* S = Self->PreviewTheme->FindOrAddElementStyle(TEXT("05. Text Labels"), TargetTextElem))
+				if (FUIForgeElementStyle* S = Self->PreviewTheme->FindOrAddElementStyle(TextFallbackGroup, TargetTextElem))
 				{
 					TGuardValue<bool> SuppressGuard(Self->bSuppressNextInspectorRebuild, true);
 					S->bOverrideText = true;
@@ -4913,7 +5304,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 					if (IsValid(Self->ActiveController)) { Self->ActiveController->RefreshElement(TargetTextElem); }
 				}
 			})
-			.OnTextCommitted_Lambda([WeakSelf, TargetTextElem](const FText& NewText, ETextCommit::Type CommitType)
+			.OnTextCommitted_Lambda([WeakSelf, TargetTextElem, TextFallbackGroup](const FText& NewText, ETextCommit::Type CommitType)
 			{
 				auto Self = WeakSelf.Pin();
 				if (!Self.IsValid()) { return; }
@@ -4927,7 +5318,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 					Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditInlineText", "UI Forge: Edit Text"));
 					Self->PreviewTheme->Modify();
 				}
-				if (FUIForgeElementStyle* S = Self->PreviewTheme->FindOrAddElementStyle(TEXT("05. Text Labels"), TargetTextElem))
+				if (FUIForgeElementStyle* S = Self->PreviewTheme->FindOrAddElementStyle(TextFallbackGroup, TargetTextElem))
 				{
 					S->bOverrideText = true;
 					S->TextOverride = NewText;
@@ -4980,7 +5371,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 							Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditFontSize", "UI Forge: Edit Font Size"));
 							Self->PreviewTheme->Modify();
 						})
-						.OnValueChanged_Lambda([WeakSelf](int32 NewVal)
+						.OnValueChanged_Lambda([WeakSelf, TextFallbackGroup](int32 NewVal)
 						{
 							auto Self = WeakSelf.Pin();
 							if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return; }
@@ -4989,7 +5380,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 								Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditFontSize", "UI Forge: Edit Font Size"));
 								Self->PreviewTheme->Modify();
 							}
-							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TextFallbackGroup))
 							{
 								S->bOverrideFontSize = true;
 								S->FontSize = FMath::Clamp(NewVal, 6, 140);
@@ -5003,7 +5394,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 							Self->PendingEditTx.Reset();
 							if (Self->CanEditPreviewTheme()) { Self->NotifyThemeEdited(false); }
 						})
-						.OnValueCommitted_Lambda([WeakSelf](int32 NewVal, ETextCommit::Type CommitType)
+						.OnValueCommitted_Lambda([WeakSelf, TextFallbackGroup](int32 NewVal, ETextCommit::Type CommitType)
 						{
 							auto Self = WeakSelf.Pin();
 							if (!Self.IsValid()) { return; }
@@ -5013,7 +5404,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 								Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditFontSize", "UI Forge: Edit Font Size"));
 								Self->PreviewTheme->Modify();
 							}
-							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TextFallbackGroup))
 							{
 								S->bOverrideFontSize = true;
 								S->FontSize = FMath::Clamp(NewVal, 6, 140);
@@ -5043,7 +5434,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 							Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditOutlineSize", "UI Forge: Edit Text Outline"));
 							Self->PreviewTheme->Modify();
 						})
-						.OnValueChanged_Lambda([WeakSelf](int32 NewVal)
+						.OnValueChanged_Lambda([WeakSelf, TextFallbackGroup](int32 NewVal)
 						{
 							auto Self = WeakSelf.Pin();
 							if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return; }
@@ -5052,7 +5443,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 								Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditOutlineSize", "UI Forge: Edit Text Outline"));
 								Self->PreviewTheme->Modify();
 							}
-							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TextFallbackGroup))
 							{
 								S->bOverrideTextOutline = true;
 								S->OutlineSize = FMath::Clamp(NewVal, 0, 12);
@@ -5070,7 +5461,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 								Self->RebuildWidgetTreeList();
 							}
 						})
-						.OnValueCommitted_Lambda([WeakSelf](int32 NewVal, ETextCommit::Type CommitType)
+						.OnValueCommitted_Lambda([WeakSelf, TextFallbackGroup](int32 NewVal, ETextCommit::Type CommitType)
 						{
 							auto Self = WeakSelf.Pin();
 							if (!Self.IsValid()) { return; }
@@ -5080,7 +5471,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 								Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditOutlineSize", "UI Forge: Edit Text Outline"));
 								Self->PreviewTheme->Modify();
 							}
-							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TextFallbackGroup))
 							{
 								S->bOverrideTextOutline = true;
 								S->OutlineSize = FMath::Clamp(NewVal, 0, 12);
@@ -5111,15 +5502,15 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 10, 0)
 				[
 					SNew(SCheckBox)
-					.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && !S->bShowBeforeSnapshot; })
+					.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
 					.IsChecked((Style && Style->bAutoWrapText) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
-					.OnCheckStateChanged_Lambda([WeakSelf](ECheckBoxState NewState)
+					.OnCheckStateChanged_Lambda([WeakSelf, TextFallbackGroup](ECheckBoxState NewState)
 					{
 						auto Self = WeakSelf.Pin();
 						if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return; }
 						FScopedTransaction Tx(LOCTEXT("ToggleWrapTxt", "UI Forge: Toggle Auto-Wrap Text"));
 						Self->PreviewTheme->Modify();
-						if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+						if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TextFallbackGroup))
 						{
 							S->bOverrideAutoWrapText = true;
 							S->bAutoWrapText = (NewState == ECheckBoxState::Checked);
@@ -5133,15 +5524,15 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 10, 0)
 				[
 					SNew(SCheckBox)
-					.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && !S->bShowBeforeSnapshot; })
+					.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
 					.IsChecked((Style && Style->bAutoShrinkText) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
-					.OnCheckStateChanged_Lambda([WeakSelf](ECheckBoxState NewState)
+					.OnCheckStateChanged_Lambda([WeakSelf, TextFallbackGroup](ECheckBoxState NewState)
 					{
 						auto Self = WeakSelf.Pin();
 						if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return; }
 						FScopedTransaction Tx(LOCTEXT("ToggleShrinkTxt", "UI Forge: Toggle Auto-Shrink Text"));
 						Self->PreviewTheme->Modify();
-						if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+						if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TextFallbackGroup))
 						{
 							S->bAutoShrinkText = (NewState == ECheckBoxState::Checked);
 							Self->NotifyThemeEdited(false);
@@ -5158,13 +5549,13 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 						LOCTEXT("AutoWrapFitBtn", "Auto-Wrap / Fit"),
 						FUIForgeStyle::DefaultButtonStyle(),
 						FUIForgeStyle::AccentCyan(),
-						FOnClicked::CreateLambda([WeakSelf]()
+						FOnClicked::CreateLambda([WeakSelf, TextFallbackGroup]()
 						{
 							auto Self = WeakSelf.Pin();
 							if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return FReply::Handled(); }
 							FScopedTransaction Tx(LOCTEXT("AutoWrapFitTx", "UI Forge: Auto-Wrap / Fit Text"));
 							Self->PreviewTheme->Modify();
-							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+							if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable(TextFallbackGroup))
 							{
 								S->bOverrideAutoWrapText = true;
 								S->bAutoWrapText = true;
@@ -5177,10 +5568,12 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 							}
 							return FReply::Handled();
 						}),
-						TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && !S->bShowBeforeSnapshot; }),
+						TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
 						FMargin(8, 3), 9)
 				]
 			];
+
+		BuildInspectorTextTypographyRows(TextCardBody, WeakSelf, Style);
 
 		if (bLowContrast)
 		{
@@ -5191,7 +5584,7 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 					FUIForgeStyle::AmberButtonStyle(),
 					FUIForgeStyle::TextOnAccent(),
 					FOnClicked::CreateSP(this, &SUIForgeThemePreviewTab::HandleAutoFixSelectedContrastClicked),
-					TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && !S->bShowBeforeSnapshot; }),
+					TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
 					FMargin(10, 6), 9)
 			];
 		}
@@ -5293,6 +5686,424 @@ void SUIForgeThemePreviewTab::RebuildSelectedElementInspector()
 
 	// Prepass immediately so newly created inspector cards never pile at (0,0) for 2 frames.
 	SelectedElementCardsContainer->SlatePrepass(1.0f);
+}
+
+void SUIForgeThemePreviewTab::BuildInspectorTextTypographyRows(
+	TSharedRef<SVerticalBox> TextCardBody,
+	TWeakPtr<SUIForgeThemePreviewTab> WeakSelf,
+	const FUIForgeElementStyle* Style)
+{
+	const FVector2D CurShadowOffset = Style ? Style->ShadowOffset : FVector2D(0.0f, 3.0f);
+	const FLinearColor CurShadowColor = Style ? Style->ShadowColor : FLinearColor(0.02f, 0.03f, 0.06f, 0.92f);
+	const bool bShadowOn = (Style && Style->bOverrideTextShadow);
+
+	auto MakeShadowChip = [WeakSelf, bShadowOn, CurShadowColor](const FLinearColor& SwatchCol, const FText& Tip) -> TSharedRef<SWidget>
+	{
+		const bool bActive = bShadowOn && CurShadowColor.Equals(SwatchCol, 0.05f);
+		return SNew(SButton)
+			.ButtonStyle(&FUIForgeStyle::GhostButtonStyle())
+			.ToolTipText(Tip)
+			.ContentPadding(FMargin(1))
+			.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+			.OnClicked_Lambda([WeakSelf, SwatchCol]()
+			{
+				auto Self = WeakSelf.Pin();
+				if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return FReply::Handled(); }
+				FScopedTransaction Tx(LOCTEXT("SetTxtShadowColor", "UI Forge: Set Text Shadow Color"));
+				Self->PreviewTheme->Modify();
+				if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+				{
+					S->bOverrideTextShadow = true;
+					S->ShadowColor = SwatchCol;
+					Self->NotifyThemeEdited(false);
+					Self->RebuildSelectedElementInspector();
+				}
+				return FReply::Handled();
+			})
+			[
+				SNew(SBorder)
+				.BorderImage(FUIForgeStyle::SolidWhiteBrush())
+				.BorderBackgroundColor(FSlateColor(bActive ? FUIForgeStyle::AccentCyan() : FLinearColor(1.0f, 1.0f, 1.0f, 0.18f)))
+				.Padding(FMargin(1.0f))
+				[
+					SNew(SBox).WidthOverride(16).HeightOverride(16)
+					[
+						SNew(SBorder).BorderImage(FUIForgeStyle::SolidWhiteBrush()).BorderBackgroundColor(FSlateColor(SwatchCol))
+					]
+				]
+			];
+	};
+
+	auto MakeShadowAxisSpin = [WeakSelf](bool bIsX, float InitVal) -> TSharedRef<SWidget>
+	{
+		return SNew(SBox).MinDesiredWidth(46.0f).MinDesiredHeight(24.0f)
+		[
+			SNew(SSpinBox<float>)
+			.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+			.MinValue(-32.0f).MaxValue(32.0f)
+			.MinSliderValue(-16.0f).MaxSliderValue(16.0f)
+			.Delta(0.5f)
+			.Value(FMath::Clamp(InitVal, -32.0f, 32.0f))
+			.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+			.OnBeginSliderMovement_Lambda([WeakSelf]()
+			{
+				auto Self = WeakSelf.Pin();
+				if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return; }
+				Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditShadowOffset", "UI Forge: Edit Text Shadow Offset"));
+				Self->PreviewTheme->Modify();
+			})
+			.OnValueChanged_Lambda([WeakSelf, bIsX](float NewVal)
+			{
+				auto Self = WeakSelf.Pin();
+				if (!Self.IsValid() || !Self->CanEditPreviewTheme() || !FMath::IsFinite(NewVal)) { return; }
+				if (!Self->PendingEditTx.IsValid())
+				{
+					Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditShadowOffset", "UI Forge: Edit Text Shadow Offset"));
+					Self->PreviewTheme->Modify();
+				}
+				if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+				{
+					S->bOverrideTextShadow = true;
+					const float Clamped = FMath::Clamp(NewVal, -32.0f, 32.0f);
+					if (bIsX) { S->ShadowOffset.X = Clamped; }
+					else { S->ShadowOffset.Y = Clamped; }
+					Self->ApplyLivePreviewEdit();
+				}
+			})
+			.OnEndSliderMovement_Lambda([WeakSelf](float)
+			{
+				auto Self = WeakSelf.Pin();
+				if (!Self.IsValid()) { return; }
+				Self->PendingEditTx.Reset();
+				if (Self->CanEditPreviewTheme()) { Self->NotifyThemeEdited(false); }
+			})
+			.OnValueCommitted_Lambda([WeakSelf, bIsX](float NewVal, ETextCommit::Type CommitType)
+			{
+				auto Self = WeakSelf.Pin();
+				if (!Self.IsValid()) { return; }
+				if (CommitType == ETextCommit::OnCleared)
+				{
+					if (Self->PendingEditTx.IsValid())
+					{
+						Self->PendingEditTx->Cancel();
+						Self->PendingEditTx.Reset();
+					}
+					if (Self->CanEditPreviewTheme()) { Self->NotifyThemeEdited(false); }
+					return;
+				}
+				if (!Self->CanEditPreviewTheme() || !FMath::IsFinite(NewVal))
+				{
+					Self->PendingEditTx.Reset();
+					return;
+				}
+				if (!Self->PendingEditTx.IsValid())
+				{
+					Self->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("EditShadowOffset", "UI Forge: Edit Text Shadow Offset"));
+					Self->PreviewTheme->Modify();
+				}
+				if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+				{
+					S->bOverrideTextShadow = true;
+					const float Clamped = FMath::Clamp(NewVal, -32.0f, 32.0f);
+					if (bIsX) { S->ShadowOffset.X = Clamped; }
+					else { S->ShadowOffset.Y = Clamped; }
+					Self->NotifyThemeEdited(false);
+				}
+				Self->PendingEditTx.Reset();
+			})
+		];
+	};
+
+	// Row 1: Font asset picker + Clear + Import TTF/OTF
+	TextCardBody->AddSlot().AutoHeight().Padding(0, 8, 0, 0)
+	[
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+		[
+			SNew(SBox).WidthOverride(44.0f)
+			[
+				SNew(STextBlock).Text(LOCTEXT("FontLbl", "Font")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+			]
+		]
+		+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+		[
+			SNew(SObjectPropertyEntryBox)
+			.AllowedClass(UFont::StaticClass())
+			.AllowClear(true)
+			.DisplayThumbnail(false)
+			.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+			.ObjectPath_Lambda([WeakSelf]()
+			{
+				auto Self = WeakSelf.Pin();
+				const FUIForgeElementStyle* S = Self.IsValid() ? Self->GetSelectedStyle() : nullptr;
+				return (S && IsValid(S->FontObject)) ? S->FontObject->GetPathName() : FString();
+			})
+			.OnObjectChanged_Lambda([WeakSelf](const FAssetData& AssetData)
+			{
+				auto Self = WeakSelf.Pin();
+				if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return; }
+				UFont* NewFont = Cast<UFont>(AssetData.GetAsset());
+				FScopedTransaction Tx(LOCTEXT("PickFontTx", "UI Forge: Set Font Asset"));
+				Self->PreviewTheme->Modify();
+				if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+				{
+					S->FontObject = NewFont;
+					S->TypefaceName = NAME_None;
+					Self->NotifyThemeEdited(false);
+					Self->bNeedsInspectorCardsRefresh = true;
+				}
+			})
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4, 0, 0, 0)
+		[
+			FUIForgeStyle::MakeActionButton(
+				LOCTEXT("ClearFontBtn", "Clear"),
+				FUIForgeStyle::GhostButtonStyle(),
+				FUIForgeStyle::TextMuted(),
+				FOnClicked::CreateLambda([WeakSelf]()
+				{
+					auto Self = WeakSelf.Pin();
+					if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return FReply::Handled(); }
+					FScopedTransaction Tx(LOCTEXT("ClearFontTx", "UI Forge: Clear Font Asset"));
+					Self->PreviewTheme->Modify();
+					if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+					{
+						S->FontObject = nullptr;
+						S->TypefaceName = NAME_None;
+						Self->NotifyThemeEdited(false);
+						Self->RebuildSelectedElementInspector();
+					}
+					return FReply::Handled();
+				}),
+				TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+				FMargin(6, 3), 9,
+				LOCTEXT("ClearFontTip", "Revert to the Widget Blueprint's default font."))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4, 0, 0, 0)
+		[
+			FUIForgeStyle::MakeActionButton(
+				LOCTEXT("ImportTTFBtn", "+ Import TTF"),
+				FUIForgeStyle::DefaultButtonStyle(),
+				FUIForgeStyle::AccentCyan(),
+				FOnClicked::CreateSP(this, &SUIForgeThemePreviewTab::HandleImportFontClicked),
+				TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+				FMargin(8, 3), 9,
+				LOCTEXT("ImportTTFTip", "Import a .ttf or .otf font file into /Game/UIForgeAssets/Fonts and assign it to this text element."))
+		]
+	];
+
+	// Row 2: Fill / Gradient Material (strictly MD_UI) + Gold 1-click + Clear
+	TextCardBody->AddSlot().AutoHeight().Padding(0, 6, 0, 0)
+	[
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+		[
+			SNew(SBox).WidthOverride(44.0f)
+			[
+				SNew(STextBlock).Text(LOCTEXT("FontMatLbl", "Fill Mat")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+			]
+		]
+		+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+		[
+			SNew(SObjectPropertyEntryBox)
+			.AllowedClass(UMaterialInterface::StaticClass())
+			.AllowClear(true)
+			.DisplayThumbnail(false)
+			.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+			.OnShouldFilterAsset_Lambda([](const FAssetData& AssetData) -> bool
+			{
+				if (!AssetData.IsValid()) { return true; }
+				FString DomainStr;
+				if (AssetData.GetTagValue(TEXT("MaterialDomain"), DomainStr))
+				{
+					return !DomainStr.Equals(TEXT("MD_UI"), ESearchCase::IgnoreCase);
+				}
+				if (UMaterialInterface* Mat = Cast<UMaterialInterface>(AssetData.GetAsset()))
+				{
+					return !UUIForgeThemeDataAsset::IsValidUIMaterial(Mat);
+				}
+				return true;
+			})
+			.ObjectPath_Lambda([WeakSelf]()
+			{
+				auto Self = WeakSelf.Pin();
+				const FUIForgeElementStyle* S = Self.IsValid() ? Self->GetSelectedStyle() : nullptr;
+				return (S && IsValid(S->FontMaterial)) ? S->FontMaterial->GetPathName() : FString();
+			})
+			.OnObjectChanged_Lambda([WeakSelf](const FAssetData& AssetData)
+			{
+				auto Self = WeakSelf.Pin();
+				if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return; }
+				UMaterialInterface* NewMat = Cast<UMaterialInterface>(AssetData.GetAsset());
+				if (IsValid(NewMat) && !UUIForgeThemeDataAsset::IsValidUIMaterial(NewMat))
+				{
+					Self->ShowStudioToast(LOCTEXT("NonUIFontMatWarn", "Font fill material must use Material Domain: User Interface (MD_UI)."), false);
+					return;
+				}
+				FScopedTransaction Tx(LOCTEXT("PickFontMatTx", "UI Forge: Set Font Fill Material"));
+				Self->PreviewTheme->Modify();
+				if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+				{
+					S->FontMaterial = NewMat;
+					Self->NotifyThemeEdited(false);
+					Self->bNeedsInspectorCardsRefresh = true;
+				}
+			})
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4, 0, 0, 0)
+		[
+			FUIForgeStyle::MakeActionButton(
+				LOCTEXT("GoldMatBtn", "Gold"),
+				FUIForgeStyle::AmberButtonStyle(),
+				FUIForgeStyle::TextOnAccent(),
+				FOnClicked::CreateLambda([WeakSelf]()
+				{
+					auto Self = WeakSelf.Pin();
+					if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return FReply::Handled(); }
+					UMaterialInterface* GoldMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/UIForgeStudio/Materials/M_UIF_TextGradient_Gold.M_UIF_TextGradient_Gold"));
+					if (!UUIForgeThemeDataAsset::IsValidUIMaterial(GoldMat))
+					{
+						Self->ShowStudioToast(LOCTEXT("GoldMatMissing", "Could not load M_UIF_TextGradient_Gold (MD_UI)."), false);
+						return FReply::Handled();
+					}
+					FScopedTransaction Tx(LOCTEXT("ApplyGoldFontMatTx", "UI Forge: Apply Gold Text Gradient"));
+					Self->PreviewTheme->Modify();
+					if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+					{
+						S->FontMaterial = GoldMat;
+						Self->NotifyThemeEdited(false);
+						Self->RebuildSelectedElementInspector();
+						Self->ShowStudioToast(LOCTEXT("GoldMatApplied", "Applied Gold gradient fill material."), true);
+					}
+					return FReply::Handled();
+				}),
+				TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+				FMargin(8, 3), 9,
+				LOCTEXT("GoldMatTip", "Apply M_UIF_TextGradient_Gold vertical gradient fill material."))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4, 0, 0, 0)
+		[
+			FUIForgeStyle::MakeActionButton(
+				LOCTEXT("ClearFontMatBtn", "Clear"),
+				FUIForgeStyle::GhostButtonStyle(),
+				FUIForgeStyle::TextMuted(),
+				FOnClicked::CreateLambda([WeakSelf]()
+				{
+					auto Self = WeakSelf.Pin();
+					if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return FReply::Handled(); }
+					FScopedTransaction Tx(LOCTEXT("ClearFontMatTx", "UI Forge: Clear Font Fill Material"));
+					Self->PreviewTheme->Modify();
+					if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+					{
+						S->FontMaterial = nullptr;
+						Self->NotifyThemeEdited(false);
+						Self->RebuildSelectedElementInspector();
+					}
+					return FReply::Handled();
+				}),
+				TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+				FMargin(6, 3), 9,
+				LOCTEXT("ClearFontMatTip", "Clear the font fill material."))
+		]
+	];
+
+	// Row 3: Drop Shadow checkbox + X/Y spinboxes + 3 shadow color chips + Comic Pop 1-click preset
+	TextCardBody->AddSlot().AutoHeight().Padding(0, 6, 0, 0)
+	[
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+		[
+			SNew(SCheckBox)
+			.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+			.IsChecked(bShadowOn ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
+			.OnCheckStateChanged_Lambda([WeakSelf](ECheckBoxState NewState)
+			{
+				auto Self = WeakSelf.Pin();
+				if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return; }
+				FScopedTransaction Tx(LOCTEXT("ToggleTxtShadow", "UI Forge: Toggle Text Drop Shadow"));
+				Self->PreviewTheme->Modify();
+				if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+				{
+					S->bOverrideTextShadow = (NewState == ECheckBoxState::Checked);
+					Self->NotifyThemeEdited(false);
+					Self->RebuildSelectedElementInspector();
+				}
+			})
+			[
+				SNew(STextBlock).Text(LOCTEXT("ShadowLbl", "Shadow")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+			]
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 2, 0)
+		[
+			SNew(STextBlock).Text(LOCTEXT("ShadXLbl", "X")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 4, 0)
+		[
+			MakeShadowAxisSpin(true, static_cast<float>(CurShadowOffset.X))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 2, 0)
+		[
+			SNew(STextBlock).Text(LOCTEXT("ShadYLbl", "Y")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+		[
+			MakeShadowAxisSpin(false, static_cast<float>(CurShadowOffset.Y))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 2, 0)
+		[
+			MakeShadowChip(FLinearColor(0.02f, 0.03f, 0.06f, 0.94f), LOCTEXT("ShadNavyTip", "Dark Navy shadow"))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 2, 0)
+		[
+			MakeShadowChip(FLinearColor(0.0f, 0.0f, 0.0f, 0.95f), LOCTEXT("ShadBlackTip", "Pure Black shadow"))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 4, 0)
+		[
+			MakeShadowChip(FLinearColor(0.25f, 0.03f, 0.03f, 0.95f), LOCTEXT("ShadCrimsonTip", "Deep Crimson shadow"))
+		]
+		+ SHorizontalBox::Slot().FillWidth(1.0f) [ SNullWidget::NullWidget ]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+		[
+			FUIForgeStyle::MakeActionButton(
+				LOCTEXT("ComicPopBtn", "Comic Pop"),
+				FUIForgeStyle::CyanButtonStyle(),
+				FUIForgeStyle::TextOnAccent(),
+				FOnClicked::CreateLambda([WeakSelf]()
+				{
+					auto Self = WeakSelf.Pin();
+					if (!Self.IsValid() || !Self->CanEditPreviewTheme()) { return FReply::Handled(); }
+					UMaterialInterface* GoldMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/UIForgeStudio/Materials/M_UIF_TextGradient_Gold.M_UIF_TextGradient_Gold"));
+					const bool bHasGold = UUIForgeThemeDataAsset::IsValidUIMaterial(GoldMat);
+					FScopedTransaction Tx(LOCTEXT("ComicPopTx", "UI Forge: Apply Comic Pop Text Style"));
+					Self->PreviewTheme->Modify();
+					if (FUIForgeElementStyle* S = Self->EnsureSelectedStyleMutable())
+					{
+						S->bOverrideTextOutline = true;
+						S->OutlineSize = 3;
+						S->OutlineColor = FLinearColor(0.04f, 0.06f, 0.10f, 1.0f);
+						S->bOverrideTextShadow = true;
+						S->ShadowOffset = FVector2D(0.0f, 3.0f);
+						S->ShadowColor = FLinearColor(0.02f, 0.03f, 0.06f, 0.94f);
+						if (bHasGold)
+						{
+							S->FontMaterial = GoldMat;
+						}
+						Self->NotifyThemeEdited(false);
+						Self->RebuildSelectedElementInspector();
+						Self->RebuildWidgetTreeList();
+						Self->ShowStudioToast(
+							bHasGold
+								? LOCTEXT("ComicPopAppliedGold", "Applied Comic Pop (outline + drop shadow + gold gradient).")
+								: LOCTEXT("ComicPopAppliedNoGold", "Applied Comic Pop (outline + drop shadow)."),
+							true);
+					}
+					return FReply::Handled();
+				}),
+				TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+				FMargin(8, 3), 9,
+				LOCTEXT("ComicPopTip", "Apply bold 3px dark outline, crisp drop shadow (0, 3), and Gold gradient fill material."))
+		]
+	];
 }
 
 void SUIForgeThemePreviewTab::BuildInspectorQuickSwapSection(
@@ -5576,6 +6387,40 @@ void SUIForgeThemePreviewTab::BuildInspectorQuickSwapSection(
 	}
 	if (bShowBtnStatesCard)
 	{
+		UWidget* StatesWidgetPtr = (IsValid(PreviewWidget) && IsValid(PreviewWidget->WidgetTree))
+			? PreviewWidget->WidgetTree->FindWidget(SelectedElementName)
+			: nullptr;
+		const bool bStatesCheckBox = IsValid(StatesWidgetPtr) && StatesWidgetPtr->IsA<UCheckBox>();
+		const bool bStatesSlider = IsValid(StatesWidgetPtr) && StatesWidgetPtr->IsA<USlider>();
+		const bool bStatesTextInput = IsValid(StatesWidgetPtr) && StatesWidgetPtr->IsA<UEditableTextBox>();
+
+		FText StatesCardTitle = LOCTEXT("BtnStatesTitle", "BUTTON STATES (5×2 SPRITES)");
+		FText StatesInfoTip = LOCTEXT("InfoButtonStates", "BUTTON STATES (5x2): Assign up to 5 Inactive + 5 Active state sprites (Idle, Hover, Pressed, Disabled, Focus). Use Auto-Fill Folder to match naming automatically, and choose Sprite Only (1.0x crisp) vs Juice hover/press scale.");
+		const TCHAR* Row1Labels[4] = { TEXT("Idle"), TEXT("Hover"), TEXT("Pressed"), TEXT("Disabled") };
+		const TCHAR* Row2Labels[4] = { TEXT("Active"), TEXT("Act.Hover"), TEXT("Act.Pressed"), TEXT("Act.Disabled") };
+
+		if (bStatesCheckBox)
+		{
+			StatesCardTitle = LOCTEXT("CheckBoxStatesTitle", "CHECKBOX STATES (UNCHECKED / CHECKED)");
+			StatesInfoTip = LOCTEXT("InfoCheckBoxStates", "CHECKBOX STATES: Assign Unchecked (Idle) and Checked (Active) textures plus optional Hover/Pressed/Undetermined variants. Drives native UCheckBox OnCheckStateChanged widgets live in TEST mode and in game.");
+			Row1Labels[0] = TEXT("Unchecked"); Row1Labels[1] = TEXT("Unch.Hov"); Row1Labels[2] = TEXT("Unch.Prs"); Row1Labels[3] = TEXT("Undeterm.");
+			Row2Labels[0] = TEXT("Checked");   Row2Labels[1] = TEXT("Chk.Hov");  Row2Labels[2] = TEXT("Chk.Prs");  Row2Labels[3] = TEXT("Chk.Dis");
+		}
+		else if (bStatesSlider)
+		{
+			StatesCardTitle = LOCTEXT("SliderStatesTitle", "SLIDER SPRITES (TRACK & RUNNER THUMB)");
+			StatesInfoTip = LOCTEXT("InfoSliderStates", "SLIDER SPRITES: Assign the 9-slice Track Bar (Idle) and sliding Runner Thumb gem (Active) plus optional Hover/Disabled variants. Drives native USlider OnValueChanged widgets live in TEST mode and in game.");
+			Row1Labels[0] = TEXT("Track");     Row1Labels[1] = TEXT("Track Hov"); Row1Labels[2] = TEXT("Track Prs"); Row1Labels[3] = TEXT("Track Dis");
+			Row2Labels[0] = TEXT("Thumb");     Row2Labels[1] = TEXT("Thumb Hov"); Row2Labels[2] = TEXT("Thumb Prs"); Row2Labels[3] = TEXT("Thumb Dis");
+		}
+		else if (bStatesTextInput)
+		{
+			StatesCardTitle = LOCTEXT("TextInputStatesTitle", "TEXT INPUT STATES (NORMAL / FOCUSED)");
+			StatesInfoTip = LOCTEXT("InfoTextInputStates", "TEXT INPUT STATES: Assign 9-slice Normal, Hover, ReadOnly, and Focused (Active) field backgrounds. Drives native UEditableTextBox widgets live in TEST mode and in game.");
+			Row1Labels[0] = TEXT("Normal BG"); Row1Labels[1] = TEXT("Hover BG");  Row1Labels[2] = TEXT("Press BG");  Row1Labels[3] = TEXT("ReadOnly");
+			Row2Labels[0] = TEXT("Focused");   Row2Labels[1] = TEXT("Foc.Hov");   Row2Labels[2] = TEXT("Foc.Prs");   Row2Labels[3] = TEXT("Foc.Dis");
+		}
+
 		struct FStateSlotDef
 		{
 			int32 SlotIndex;
@@ -5585,16 +6430,16 @@ void SUIForgeThemePreviewTab::BuildInspectorQuickSwapSection(
 		};
 
 		const FStateSlotDef InactiveRow[4] = {
-			{ 0, TEXT("Idle"),     false, Style ? Style->IdleSprite.Get()     : nullptr },
-			{ 1, TEXT("Hover"),    false, Style ? Style->HoveredSprite.Get()  : nullptr },
-			{ 2, TEXT("Pressed"),  false, Style ? Style->PressedSprite.Get()  : nullptr },
-			{ 3, TEXT("Disabled"), false, Style ? Style->DisabledSprite.Get() : nullptr }
+			{ 0, Row1Labels[0], false, Style ? Style->IdleSprite.Get()     : nullptr },
+			{ 1, Row1Labels[1], false, Style ? Style->HoveredSprite.Get()  : nullptr },
+			{ 2, Row1Labels[2], false, Style ? Style->PressedSprite.Get()  : nullptr },
+			{ 3, Row1Labels[3], false, Style ? Style->DisabledSprite.Get() : nullptr }
 		};
 		const FStateSlotDef ActiveRow[4] = {
-			{ 4, TEXT("Active"),       true, Style ? Style->ActiveSprite.Get()         : nullptr },
-			{ 5, TEXT("Act.Hover"),    true, Style ? Style->ActiveHoveredSprite.Get()  : nullptr },
-			{ 6, TEXT("Act.Pressed"),  true, Style ? Style->ActivePressedSprite.Get()  : nullptr },
-			{ 7, TEXT("Act.Disabled"), true, Style ? Style->ActiveDisabledSprite.Get() : nullptr }
+			{ 4, Row2Labels[0], true, Style ? Style->ActiveSprite.Get()         : nullptr },
+			{ 5, Row2Labels[1], true, Style ? Style->ActiveHoveredSprite.Get()  : nullptr },
+			{ 6, Row2Labels[2], true, Style ? Style->ActivePressedSprite.Get()  : nullptr },
+			{ 7, Row2Labels[3], true, Style ? Style->ActiveDisabledSprite.Get() : nullptr }
 		};
 
 		auto BuildSlotCell = [this, WeakSelf](const FStateSlotDef& Def) -> TSharedRef<SWidget>
@@ -5743,11 +6588,11 @@ void SUIForgeThemePreviewTab::BuildInspectorQuickSwapSection(
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 					[
-						FUIForgeStyle::MakeSectionTitle(LOCTEXT("BtnStatesTitle", "BUTTON STATES (5×2 SPRITES)"), FUIForgeStyle::AccentAmber(), 10)
+						FUIForgeStyle::MakeSectionTitle(StatesCardTitle, FUIForgeStyle::AccentAmber(), 10)
 					]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0, 0, 0)
 					[
-						FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoButtonStates", "BUTTON STATES (5x2): Assign up to 5 Inactive + 5 Active state sprites (Idle, Hover, Pressed, Disabled, Focus). Use Auto-Fill Folder to match naming automatically, and choose Sprite Only (1.0x crisp) vs Juice hover/press scale."))
+						FUIForgeStyle::MakeInfoBadge(StatesInfoTip)
 					]
 				]
 				// 3 compact action buttons
@@ -5758,18 +6603,22 @@ void SUIForgeThemePreviewTab::BuildInspectorQuickSwapSection(
 					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
 					+ SWrapBox::Slot()
 					[
-						FUIForgeStyle::MakeActionButton(
-							LOCTEXT("ApplyTopNav5x2Btn", "Apply TopNav 5×2"),
-							FUIForgeStyle::AmberButtonStyle(),
-							FUIForgeStyle::TextOnAccent(),
-							FOnClicked::CreateLambda([WeakSelf]()
-							{
-								if (auto S = WeakSelf.Pin()) { return S->HandleApplyTopNav5x2Clicked(); }
-								return FReply::Handled();
-							}),
-							TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
-							FMargin(8.0f, 4.0f), 9,
-							LOCTEXT("ApplyTopNav5x2Tip", "Applies all 8 aligned /UIForgeStudio/Textures/TopMenuTabs/T_TopNav_* sprites, clears IdleMaterial, disables 9-slice, and sets crisp hover/press juice."))
+						SNew(SBox)
+						.Visibility((!bStatesCheckBox && !bStatesSlider && !bStatesTextInput) ? EVisibility::Visible : EVisibility::Collapsed)
+						[
+							FUIForgeStyle::MakeActionButton(
+								LOCTEXT("ApplyTopNav5x2Btn", "Apply TopNav 5×2"),
+								FUIForgeStyle::AmberButtonStyle(),
+								FUIForgeStyle::TextOnAccent(),
+								FOnClicked::CreateLambda([WeakSelf]()
+								{
+									if (auto S = WeakSelf.Pin()) { return S->HandleApplyTopNav5x2Clicked(); }
+									return FReply::Handled();
+								}),
+								TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+								FMargin(8.0f, 4.0f), 9,
+								LOCTEXT("ApplyTopNav5x2Tip", "Applies all 8 aligned /UIForgeStudio/Textures/TopMenuTabs/T_TopNav_* sprites, clears IdleMaterial, disables 9-slice, and sets crisp hover/press juice."))
+						]
 					]
 					+ SWrapBox::Slot()
 					[
@@ -6091,6 +6940,338 @@ void SUIForgeThemePreviewTab::BuildInspectorQuickSwapSection(
 				+ SVerticalBox::Slot().AutoHeight()
 				[
 					ActiveGrid
+				]
+				// Live Dynamic Slider Fill & Linked % Readout (shown only for USlider)
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, bStatesSlider ? 8 : 0, 0, 0)
+				[
+					SNew(SBox)
+					.Visibility(bStatesSlider ? EVisibility::Visible : EVisibility::Collapsed)
+					[
+						SNew(SBorder)
+						.BorderImage(FUIForgeStyle::DarkWellBrush())
+						.Padding(FMargin(8.0f, 6.0f))
+						[
+							SNew(SVerticalBox)
+							+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+								[
+									SNew(SCheckBox)
+									.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+									.IsChecked_Lambda([WeakSelf]()
+									{
+										auto S = WeakSelf.Pin();
+										const FUIForgeElementStyle* St = S.IsValid() ? S->GetSelectedStyle() : nullptr;
+										return (St && St->bEnableSliderActiveFill) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+									})
+									.OnCheckStateChanged_Lambda([WeakSelf](ECheckBoxState NewState)
+									{
+										auto S = WeakSelf.Pin();
+										if (!S.IsValid() || !S->CanEditPreviewTheme()) { return; }
+										FScopedTransaction Tx(LOCTEXT("ToggleSliderFillTx", "UI Forge: Toggle Slider Active Fill"));
+										S->PreviewTheme->Modify();
+										if (FUIForgeElementStyle* St = S->EnsureSelectedStyleMutable())
+										{
+											St->bEnableSliderActiveFill = (NewState == ECheckBoxState::Checked);
+											S->NotifyThemeEdited(false);
+										}
+										else { Tx.Cancel(); }
+									})
+									[
+										SNew(STextBlock)
+										.Text(LOCTEXT("SliderActiveFillLbl", "Live Fill Bar"))
+										.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+										.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+									]
+								]
+								+ SHorizontalBox::Slot().FillWidth(1.0f).HAlign(HAlign_Right).VAlign(VAlign_Center)
+								[
+									SNew(SHorizontalBox)
+									.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+									+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0) [ SNew(SColorBlock).Size(FVector2D(16, 16)).Color(FLinearColor(1.00f, 0.72f, 0.24f, 1.0f)).ToolTipText(LOCTEXT("SldSwGold", "Flame Gold")).OnMouseButtonDown_Lambda([WeakSelf](const FGeometry&, const FPointerEvent& E){ if (E.GetEffectingButton() != EKeys::LeftMouseButton) return FReply::Unhandled(); auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme()) return FReply::Handled(); FScopedTransaction Tx(LOCTEXT("SldFillGoldTx", "UI Forge: Set Slider Fill Color")); S->PreviewTheme->Modify(); if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillColor = FLinearColor(1.00f, 0.72f, 0.24f, 1.0f); S->NotifyThemeEdited(false); } else { Tx.Cancel(); } return FReply::Handled(); }) ]
+									+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0) [ SNew(SColorBlock).Size(FVector2D(16, 16)).Color(FLinearColor(0.24f, 0.80f, 1.00f, 1.0f)).ToolTipText(LOCTEXT("SldSwCyan", "Frost Cyan")).OnMouseButtonDown_Lambda([WeakSelf](const FGeometry&, const FPointerEvent& E){ if (E.GetEffectingButton() != EKeys::LeftMouseButton) return FReply::Unhandled(); auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme()) return FReply::Handled(); FScopedTransaction Tx(LOCTEXT("SldFillCyanTx", "UI Forge: Set Slider Fill Color")); S->PreviewTheme->Modify(); if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillColor = FLinearColor(0.24f, 0.80f, 1.00f, 1.0f); S->NotifyThemeEdited(false); } else { Tx.Cancel(); } return FReply::Handled(); }) ]
+									+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0) [ SNew(SColorBlock).Size(FVector2D(16, 16)).Color(FLinearColor(0.76f, 0.30f, 1.00f, 1.0f)).ToolTipText(LOCTEXT("SldSwViolet", "Void Violet")).OnMouseButtonDown_Lambda([WeakSelf](const FGeometry&, const FPointerEvent& E){ if (E.GetEffectingButton() != EKeys::LeftMouseButton) return FReply::Unhandled(); auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme()) return FReply::Handled(); FScopedTransaction Tx(LOCTEXT("SldFillVioletTx", "UI Forge: Set Slider Fill Color")); S->PreviewTheme->Modify(); if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillColor = FLinearColor(0.76f, 0.30f, 1.00f, 1.0f); S->NotifyThemeEdited(false); } else { Tx.Cancel(); } return FReply::Handled(); }) ]
+									+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0) [ SNew(SColorBlock).Size(FVector2D(16, 16)).Color(FLinearColor(0.94f, 0.27f, 0.30f, 1.0f)).ToolTipText(LOCTEXT("SldSwRed", "Crimson")).OnMouseButtonDown_Lambda([WeakSelf](const FGeometry&, const FPointerEvent& E){ if (E.GetEffectingButton() != EKeys::LeftMouseButton) return FReply::Unhandled(); auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme()) return FReply::Handled(); FScopedTransaction Tx(LOCTEXT("SldFillRedTx", "UI Forge: Set Slider Fill Color")); S->PreviewTheme->Modify(); if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillColor = FLinearColor(0.94f, 0.27f, 0.30f, 1.0f); S->NotifyThemeEdited(false); } else { Tx.Cancel(); } return FReply::Handled(); }) ]
+									+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0) [ SNew(SColorBlock).Size(FVector2D(16, 16)).Color(FLinearColor(0.16f, 0.80f, 0.44f, 1.0f)).ToolTipText(LOCTEXT("SldSwGreen", "Emerald")).OnMouseButtonDown_Lambda([WeakSelf](const FGeometry&, const FPointerEvent& E){ if (E.GetEffectingButton() != EKeys::LeftMouseButton) return FReply::Unhandled(); auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme()) return FReply::Handled(); FScopedTransaction Tx(LOCTEXT("SldFillGreenTx", "UI Forge: Set Slider Fill Color")); S->PreviewTheme->Modify(); if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillColor = FLinearColor(0.16f, 0.80f, 0.44f, 1.0f); S->NotifyThemeEdited(false); } else { Tx.Cancel(); } return FReply::Handled(); }) ]
+								]
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0, 0, 4, 0)
+								[
+									SNew(SHorizontalBox)
+									+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+									[
+										SNew(STextBlock).Text(LOCTEXT("SldFillHLbl", "Fill H")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+									]
+									+ SHorizontalBox::Slot().FillWidth(1.0f)
+									[
+										SNew(SSpinBox<float>)
+										.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+										.MinValue(0.0f).MaxValue(64.0f).MinSliderValue(0.0f).MaxSliderValue(24.0f).Delta(0.5f)
+										.ToolTipText(LOCTEXT("SldFillHTip", "Active fill bar height in px (0 = Auto from track thickness)."))
+										.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+										.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); const auto* St = S.IsValid() ? S->GetSelectedStyle() : nullptr; return St ? St->SliderFillHeight : 0.0f; })
+										.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldFillHTx", "UI Forge: Edit Slider Fill Height")); S->PreviewTheme->Modify(); } })
+										.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldFillHTx", "UI Forge: Edit Slider Fill Height")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillHeight = FMath::Clamp(V, 0.0f, 64.0f); S->ApplyLivePreviewEdit(); } })
+										.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+										.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldFillHTx", "UI Forge: Edit Slider Fill Height")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillHeight = FMath::Clamp(V, 0.0f, 64.0f); S->NotifyThemeEdited(false); } S->PendingEditTx.Reset(); })
+									]
+								]
+								+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0, 0, 4, 0)
+								[
+									SNew(SHorizontalBox)
+									+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+									[
+										SNew(STextBlock).Text(LOCTEXT("SldInsetLbl", "Inset")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+									]
+									+ SHorizontalBox::Slot().FillWidth(1.0f)
+									[
+										SNew(SSpinBox<float>)
+										.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+										.MinValue(-1.0f).MaxValue(256.0f).MinSliderValue(-1.0f).MaxSliderValue(120.0f).Delta(1.0f)
+										.ToolTipText(LOCTEXT("SldInsetTip", "Left/right horizontal inset from track ends in px (-1 = Auto from 9-slice border)."))
+										.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+										.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); const auto* St = S.IsValid() ? S->GetSelectedStyle() : nullptr; return St ? St->SliderFillInset : -1.0f; })
+										.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldInsetTx", "UI Forge: Edit Slider Fill Inset")); S->PreviewTheme->Modify(); } })
+										.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldInsetTx", "UI Forge: Edit Slider Fill Inset")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillInset = FMath::Clamp(V, -1.0f, 256.0f); S->ApplyLivePreviewEdit(); } })
+										.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+										.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldInsetTx", "UI Forge: Edit Slider Fill Inset")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillInset = FMath::Clamp(V, -1.0f, 256.0f); S->NotifyThemeEdited(false); } S->PendingEditTx.Reset(); })
+									]
+								]
+								+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0, 0, 4, 0)
+								[
+									SNew(SHorizontalBox)
+									+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+									[
+										SNew(STextBlock).Text(LOCTEXT("SldOffYLbl", "Off Y")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+									]
+									+ SHorizontalBox::Slot().FillWidth(1.0f)
+									[
+										SNew(SSpinBox<float>)
+										.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+										.MinValue(-64.0f).MaxValue(64.0f).MinSliderValue(-20.0f).MaxSliderValue(20.0f).Delta(0.5f)
+										.ToolTipText(LOCTEXT("SldOffYTip", "Vertical groove alignment offset in px."))
+										.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+										.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); const auto* St = S.IsValid() ? S->GetSelectedStyle() : nullptr; return St ? St->SliderFillOffsetY : 0.0f; })
+										.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldOffYTx", "UI Forge: Edit Slider Fill Offset Y")); S->PreviewTheme->Modify(); } })
+										.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldOffYTx", "UI Forge: Edit Slider Fill Offset Y")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillOffsetY = FMath::Clamp(V, -64.0f, 64.0f); S->ApplyLivePreviewEdit(); } })
+										.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+										.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldOffYTx", "UI Forge: Edit Slider Fill Offset Y")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderFillOffsetY = FMath::Clamp(V, -64.0f, 64.0f); S->NotifyThemeEdited(false); } S->PendingEditTx.Reset(); })
+									]
+								]
+								+ SHorizontalBox::Slot().FillWidth(1.0f)
+								[
+									SNew(SHorizontalBox)
+									+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+									[
+										SNew(STextBlock).Text(LOCTEXT("SldThumbLbl", "Thumb")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+									]
+									+ SHorizontalBox::Slot().FillWidth(1.0f)
+									[
+										SNew(SSpinBox<float>)
+										.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+										.MinValue(0.25f).MaxValue(3.0f).MinSliderValue(0.5f).MaxSliderValue(2.5f).Delta(0.05f)
+										.ToolTipText(LOCTEXT("SldThumbTip", "Runner thumb gem scale multiplier."))
+										.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+										.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); const auto* St = S.IsValid() ? S->GetSelectedStyle() : nullptr; return St ? St->SliderThumbScale : 1.0f; })
+										.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldThumbScaleTx", "UI Forge: Edit Slider Thumb Scale")); S->PreviewTheme->Modify(); } })
+										.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldThumbScaleTx", "UI Forge: Edit Slider Thumb Scale")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderThumbScale = FMath::Clamp(V, 0.25f, 3.0f); S->ApplyLivePreviewEdit(); } })
+										.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+										.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldThumbScaleTx", "UI Forge: Edit Slider Thumb Scale")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderThumbScale = FMath::Clamp(V, 0.25f, 3.0f); S->NotifyThemeEdited(false); } S->PendingEditTx.Reset(); })
+									]
+								]
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0, 0, 4, 0)
+								[
+									SNew(SHorizontalBox)
+									+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+									[
+										SNew(STextBlock).Text(LOCTEXT("SldStartLbl", "Start")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+									]
+									+ SHorizontalBox::Slot().FillWidth(1.0f)
+									[
+										SNew(SSpinBox<float>)
+										.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+										.MinValue(-1.0f).MaxValue(256.0f).MinSliderValue(-1.0f).MaxSliderValue(128.0f).Delta(1.0f)
+										.ToolTipText(LOCTEXT("SldStartTip", "Left stop inset (px) where the runner begins at 0%. -1 = Auto from track cap/thumb."))
+										.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+										.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); const auto* St = S.IsValid() ? S->GetSelectedStyle() : nullptr; return St ? St->SliderTravelStart : -1.0f; })
+										.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldStartTx", "UI Forge: Edit Slider Travel Start")); S->PreviewTheme->Modify(); } })
+										.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldStartTx", "UI Forge: Edit Slider Travel Start")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderTravelStart = FMath::Clamp(V, -1.0f, 256.0f); S->ApplyLivePreviewEdit(); } })
+										.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+										.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldStartTx", "UI Forge: Edit Slider Travel Start")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderTravelStart = FMath::Clamp(V, -1.0f, 256.0f); S->NotifyThemeEdited(false); } else if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); } S->PendingEditTx.Reset(); })
+									]
+								]
+								+ SHorizontalBox::Slot().FillWidth(1.0f)
+								[
+									SNew(SHorizontalBox)
+									+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+									[
+										SNew(STextBlock).Text(LOCTEXT("SldEndLbl", "End")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+									]
+									+ SHorizontalBox::Slot().FillWidth(1.0f)
+									[
+										SNew(SSpinBox<float>)
+										.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+										.MinValue(-1.0f).MaxValue(256.0f).MinSliderValue(-1.0f).MaxSliderValue(128.0f).Delta(1.0f)
+										.ToolTipText(LOCTEXT("SldEndTip", "Right stop inset (px) where the runner finishes at 100%. -1 = Mirror Start."))
+										.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+										.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); const auto* St = S.IsValid() ? S->GetSelectedStyle() : nullptr; return St ? St->SliderTravelEnd : -1.0f; })
+										.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldEndTx", "UI Forge: Edit Slider Travel End")); S->PreviewTheme->Modify(); } })
+										.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldEndTx", "UI Forge: Edit Slider Travel End")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderTravelEnd = FMath::Clamp(V, -1.0f, 256.0f); S->ApplyLivePreviewEdit(); } })
+										.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+										.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SldEndTx", "UI Forge: Edit Slider Travel End")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->SliderTravelEnd = FMath::Clamp(V, -1.0f, 256.0f); S->NotifyThemeEdited(false); } else if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); } S->PendingEditTx.Reset(); })
+									]
+								]
+							]
+							+ SVerticalBox::Slot().AutoHeight()
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0, 0, 4, 0)
+								[
+									SNew(SEditableTextBox)
+									.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+									.HintText(LOCTEXT("SldLinkedTextHint", "Linked Text (e.g. Txt_VolVal)"))
+									.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+									.Text_Lambda([WeakSelf]()
+									{
+										auto S = WeakSelf.Pin();
+										const FUIForgeElementStyle* St = S.IsValid() ? S->GetSelectedStyle() : nullptr;
+										return (St && !St->LinkedValueTextElement.IsNone()) ? FText::FromName(St->LinkedValueTextElement) : FText::GetEmpty();
+									})
+									.OnTextCommitted_Lambda([WeakSelf](const FText& NewText, ETextCommit::Type CommitType)
+									{
+										if (CommitType == ETextCommit::OnCleared) { return; }
+										auto S = WeakSelf.Pin();
+										if (!S.IsValid() || !S->CanEditPreviewTheme()) { return; }
+										FScopedTransaction Tx(LOCTEXT("SldLinkedTextTx", "UI Forge: Set Slider Linked Text"));
+										S->PreviewTheme->Modify();
+										if (FUIForgeElementStyle* St = S->EnsureSelectedStyleMutable())
+										{
+											const FString Clean = NewText.ToString().TrimStartAndEnd();
+											St->LinkedValueTextElement = Clean.IsEmpty() ? NAME_None : FName(*Clean);
+											S->NotifyThemeEdited(false);
+										}
+										else { Tx.Cancel(); }
+									})
+								]
+								+ SHorizontalBox::Slot().AutoWidth()
+								[
+									SNew(SBox).WidthOverride(92.0f)
+									[
+										SNew(SEditableTextBox)
+										.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+										.HintText(LOCTEXT("SldFmtHint", "{0}%"))
+										.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+										.Text_Lambda([WeakSelf]()
+										{
+											auto S = WeakSelf.Pin();
+											const FUIForgeElementStyle* St = S.IsValid() ? S->GetSelectedStyle() : nullptr;
+											return St ? FText::FromString(St->SliderValueFormat) : FText::FromString(TEXT("{0}%"));
+										})
+										.OnTextCommitted_Lambda([WeakSelf](const FText& NewText, ETextCommit::Type CommitType)
+										{
+											if (CommitType == ETextCommit::OnCleared) { return; }
+											auto S = WeakSelf.Pin();
+											if (!S.IsValid() || !S->CanEditPreviewTheme()) { return; }
+											FScopedTransaction Tx(LOCTEXT("SldFmtTx", "UI Forge: Set Slider Value Format"));
+											S->PreviewTheme->Modify();
+											if (FUIForgeElementStyle* St = S->EnsureSelectedStyleMutable())
+											{
+												St->SliderValueFormat = NewText.ToString();
+												S->NotifyThemeEdited(false);
+											}
+											else { Tx.Cancel(); }
+										})
+									]
+								]
+							]
+						]
+					]
+				]
+				// Text Input Inner Padding Controls (shown only for UEditableTextBox)
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, bStatesTextInput ? 8 : 0, 0, 0)
+				[
+					SNew(SBox)
+					.Visibility(bStatesTextInput ? EVisibility::Visible : EVisibility::Collapsed)
+					[
+						SNew(SBorder)
+						.BorderImage(FUIForgeStyle::DarkWellBrush())
+						.Padding(FMargin(8.0f, 6.0f))
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+							[
+								SNew(STextBlock)
+								.Text(LOCTEXT("InputPadTitle", "INNER PAD"))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+								.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+								.ToolTipText(LOCTEXT("InputPadTip", "Text inset inside the input bar artwork. Use -1 for automatic 9-slice inner-well padding."))
+							]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+							[
+								SNew(STextBlock).Text(LOCTEXT("InputPadHLbl", "H")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+							]
+							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0, 0, 6, 0)
+							[
+								SNew(SSpinBox<float>)
+								.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+								.MinValue(-1.0f).MaxValue(256.0f).MinSliderValue(-1.0f).MaxSliderValue(160.0f).Delta(1.0f)
+								.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+								.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); const auto* St = S.IsValid() ? S->GetSelectedStyle() : nullptr; return St ? static_cast<float>(St->InputTextPadding.X) : -1.0f; })
+								.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("InputPadHTx", "UI Forge: Edit Input Padding H")); S->PreviewTheme->Modify(); } })
+								.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("InputPadHTx", "UI Forge: Edit Input Padding H")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->InputTextPadding.X = FMath::Clamp(V, -1.0f, 256.0f); S->ApplyLivePreviewEdit(); } })
+								.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+								.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("InputPadHTx", "UI Forge: Edit Input Padding H")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->InputTextPadding.X = FMath::Clamp(V, -1.0f, 256.0f); S->NotifyThemeEdited(false); } S->PendingEditTx.Reset(); })
+							]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+							[
+								SNew(STextBlock).Text(LOCTEXT("InputPadVLbl", "V")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+							]
+							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0, 0, 6, 0)
+							[
+								SNew(SSpinBox<float>)
+								.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+								.MinValue(-1.0f).MaxValue(128.0f).MinSliderValue(-1.0f).MaxSliderValue(64.0f).Delta(1.0f)
+								.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+								.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); const auto* St = S.IsValid() ? S->GetSelectedStyle() : nullptr; return St ? static_cast<float>(St->InputTextPadding.Y) : -1.0f; })
+								.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("InputPadVTx", "UI Forge: Edit Input Padding V")); S->PreviewTheme->Modify(); } })
+								.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("InputPadVTx", "UI Forge: Edit Input Padding V")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->InputTextPadding.Y = FMath::Clamp(V, -1.0f, 128.0f); S->ApplyLivePreviewEdit(); } })
+								.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+								.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("InputPadVTx", "UI Forge: Edit Input Padding V")); S->PreviewTheme->Modify(); } if (auto* St = S->EnsureSelectedStyleMutable()) { St->InputTextPadding.Y = FMath::Clamp(V, -1.0f, 128.0f); S->NotifyThemeEdited(false); } S->PendingEditTx.Reset(); })
+							]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+							[
+								FUIForgeStyle::MakeActionButton(
+									LOCTEXT("InputPadAutoBtn", "Auto"),
+									FUIForgeStyle::GhostButtonStyle(),
+									FUIForgeStyle::AccentCyan(),
+									FOnClicked::CreateLambda([WeakSelf]()
+									{
+										auto S = WeakSelf.Pin();
+										if (!S.IsValid() || !S->CanEditPreviewTheme()) { return FReply::Handled(); }
+										FScopedTransaction Tx(LOCTEXT("InputPadAutoTx", "UI Forge: Auto Input Padding"));
+										S->PreviewTheme->Modify();
+										if (auto* St = S->EnsureSelectedStyleMutable())
+										{
+											St->InputTextPadding = FVector2D(-1.0, -1.0);
+											S->NotifyThemeEdited(false);
+										}
+										else { Tx.Cancel(); }
+										return FReply::Handled();
+									}),
+									TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); }),
+									FMargin(6, 2), 8,
+									LOCTEXT("InputPadAutoTip", "Reset text input padding to automatic 9-slice inner-well calculation."))
+							]
+						]
+					]
 				],
 				FMargin(12, 10))
 		];
@@ -7909,40 +9090,86 @@ void SUIForgeThemePreviewTab::BuildInspectorColorAndAudioSection(
 		];
 	}
 
-	// 7. Advanced Audio, Double-Tap Guard & Focus Ring Card (shown for UButtons when Adv FX is toggled ON)
+	// 7. SOUND FX (ONE-SHOT) Card for all interactive controls (+ Focus/Double-Tap Guard for UButtons)
 	if (bShowAudioCard)
 	{
-		auto MakeSoundRow = [WeakSelf](const FText& Label, int32 SlotIdx) -> TSharedRef<SWidget>
+		UWidget* AudioWidgetPtr = (IsValid(PreviewWidget) && IsValid(PreviewWidget->WidgetTree))
+			? PreviewWidget->WidgetTree->FindWidget(SelectedElementName)
+			: nullptr;
+		const bool bAudioBtn = IsValid(AudioWidgetPtr) && AudioWidgetPtr->IsA<UButton>();
+		const bool bAudioCB = IsValid(AudioWidgetPtr) && AudioWidgetPtr->IsA<UCheckBox>();
+		const bool bAudioSld = IsValid(AudioWidgetPtr) && AudioWidgetPtr->IsA<USlider>();
+		const FText PrimaryLabel = bAudioCB ? LOCTEXT("SndToggleLbl", "Toggle Snd")
+			: (bAudioSld ? LOCTEXT("SndSlideLbl", "Tick Snd")
+			: (bAudioBtn ? LOCTEXT("SndPressLbl", "Click / Tap") : LOCTEXT("SndFocusLbl", "Focus Snd")));
+
+		auto MakeSoundRow = [WeakSelf, bAudioCB, bAudioSld](const FText& Label, int32 SlotIdx) -> TSharedRef<SWidget>
 		{
 			return SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
 				[
-					SNew(SBox).WidthOverride(74.0f)
+					SNew(SBox).WidthOverride(70.0f)
 					[
 						SNew(STextBlock).Text(Label).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
 					]
 				]
-				+ SHorizontalBox::Slot().FillWidth(1.0f)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
 				[
 					SNew(SObjectPropertyEntryBox)
 					.AllowedClass(USoundBase::StaticClass())
+					.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
 					.ObjectPath_Lambda([WeakSelf, SlotIdx]() { auto S = WeakSelf.Pin(); return S.IsValid() ? S->GetSelectedSoundPath(SlotIdx) : FString(); })
 					.OnObjectChanged_Lambda([WeakSelf, SlotIdx](const FAssetData& AD) { if (auto S = WeakSelf.Pin()) { S->OnSelectedSoundPicked(AD, SlotIdx); } })
 					.AllowClear(true)
+				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4, 0, 0, 0)
+				[
+					FUIForgeStyle::MakeActionButton(
+						LOCTEXT("SndPlayBtnGlyph", "▶"),
+						FUIForgeStyle::DefaultButtonStyle(),
+						FUIForgeStyle::AccentCyan(),
+						FOnClicked::CreateLambda([WeakSelf, SlotIdx, bAudioCB, bAudioSld]()
+						{
+							if (auto S = WeakSelf.Pin())
+							{
+								const FString Path = S->GetSelectedSoundPath(SlotIdx);
+								USoundBase* Snd = Path.IsEmpty() ? nullptr : LoadObject<USoundBase>(nullptr, *Path);
+								if (!IsValid(Snd) && IsValid(S->PreviewTheme))
+								{
+									if (SlotIdx == 0) { Snd = S->PreviewTheme->DefaultHoverSound.Get(); }
+									else if (SlotIdx == 2) { Snd = S->PreviewTheme->DefaultLockedSound.Get(); }
+									else if (bAudioCB) { Snd = S->PreviewTheme->DefaultToggleSound.Get(); }
+									else if (bAudioSld) { Snd = S->PreviewTheme->DefaultSliderTickSound.Get(); }
+									else { Snd = S->PreviewTheme->DefaultClickSound.Get(); }
+								}
+								if (IsValid(Snd)) { S->AuditionSound(Snd, false); }
+							}
+							return FReply::Handled();
+						}),
+						true, FMargin(6, 2), 8, LOCTEXT("SndPlayBtnTip", "Preview this one-shot sound (falls back to Theme Default if empty)."))
 				];
 		};
 
 		TSharedRef<SVerticalBox> AdvBody = SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
 			[
-				FUIForgeStyle::MakeSectionTitle(LOCTEXT("AdvAudioAccessTitle", "AUDIO & ACCESSIBILITY"), FUIForgeStyle::AccentCyan(), 11)
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+				[
+					FUIForgeStyle::MakeSectionTitle(LOCTEXT("AdvAudioAccessTitle", "SOUND FX (ONE-SHOT)"), FUIForgeStyle::AccentCyan(), 11)
+				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0, 0, 0)
+				[
+					FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoElemSfx", "Drag any SoundWave, SoundCue, or MetaSound from Content Browser (or pick from ASSETS -> Audio). Leave blank to inherit the Theme Default sound automatically."))
+				]
 			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeSoundRow(LOCTEXT("SndHover", "Hover Snd"), 0) ]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeSoundRow(LOCTEXT("SndPress", "Press Snd"), 1) ]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeSoundRow(PrimaryLabel, 1) ]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeSoundRow(LOCTEXT("SndLock", "Locked Snd"), 2) ]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, bAudioBtn ? 8 : 0, 0, 0)
 			[
 				SNew(SHorizontalBox)
+				.Visibility(bAudioBtn ? EVisibility::Visible : EVisibility::Collapsed)
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 10, 0)
 				[
 					SNew(SCheckBox)
@@ -8279,7 +9506,7 @@ void SUIForgeThemePreviewTab::RefreshCanvasOverlayRects()
 		if (W == PreviewWidget->WidgetTree->RootWidget) { return; }
 		const FString NameStr = W->GetName();
 		if (NameStr == TEXT("RootCanvas") || NameStr == TEXT("RootSafeZone") || NameStr == TEXT("SafeZone_Root")
-			|| NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")))
+			|| NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")) || NameStr.StartsWith(TEXT("UIF_SliderFill_")))
 		{
 			return;
 		}
@@ -8288,7 +9515,14 @@ void SUIForgeThemePreviewTab::RefreshCanvasOverlayRects()
 			|| W->IsA<UOverlay>() || W->IsA<UHorizontalBox>() || W->IsA<UVerticalBox>() || W->IsA<USizeBox>() || W->IsA<UScrollBox>();
 		if (!bIsSelectableWidget) { return; }
 
-		TSharedPtr<SWidget> SlateW = W->GetCachedWidget();
+		// H9: Resolve TransformTarget BEFORE reading cached geometry so wrapped panels/buttons
+		// measure exact outer SizeBox bounds (zero side-offset selection box).
+		USizeBox* ParentSB = nullptr;
+		UWidget* TransformTarget = UUIForgeController::ResolveTransformTarget(W, ParentSB);
+		if (!IsValid(TransformTarget)) { TransformTarget = W; }
+		TSharedPtr<SWidget> SlateW = (TransformTarget != W && TransformTarget->GetCachedWidget().IsValid())
+			? TransformTarget->GetCachedWidget()
+			: W->GetCachedWidget();
 		if (!SlateW.IsValid()) { return; }
 
 		// Transform all 4 local corners through WGeo.LocalToAbsolute so rotated widgets produce an accurate AABB!
@@ -8340,10 +9574,6 @@ void SUIForgeThemePreviewTab::RefreshCanvasOverlayRects()
 			return;
 		}
 
-		// H9: Use shared UUIForgeController::ResolveTransformTarget rule identically across discovery, overlay & registration.
-		USizeBox* ParentSB = nullptr;
-		UWidget* TransformTarget = UUIForgeController::ResolveTransformTarget(W, ParentSB);
-		if (!IsValid(TransformTarget)) { TransformTarget = W; }
 		UCanvasPanelSlot* FoundCanvasSlot = Cast<UCanvasPanelSlot>(TransformTarget->Slot);
 
 		FUIForgeCanvasElementRect R;
@@ -8409,7 +9639,7 @@ void SUIForgeThemePreviewTab::RefreshCanvasOverlayRects()
 	LastOverlayZoom = CanvasZoom;
 	LastOverlaySelected = SelectedElementName;
 	bLastOverlayTestClickMode = bTestClickMode;
-	bNeedsOverlayRectRefresh = false;
+	OverlayRectRefreshFrames = FMath::Max(OverlayRectRefreshFrames - 1, 0);
 }
 
 void SUIForgeThemePreviewTab::RefreshDiagnostics()
@@ -8494,6 +9724,10 @@ void SUIForgeThemePreviewTab::ApplySnapshotComparison(bool bShowBefore)
 	{
 		return;
 	}
+	if (bShowBefore)
+	{
+		ExitCompareDefaultSkinIfActive(true);
+	}
 
 	if (bShowBefore)
 	{
@@ -8517,6 +9751,7 @@ void SUIForgeThemePreviewTab::ApplySnapshotComparison(bool bShowBefore)
 	bShowBeforeSnapshot = bShowBefore;
 	if (IsValid(ActiveController))
 	{
+		ActiveController->SetAllowEditorAudioPreview(bTestClickMode);
 		ActiveController->SetPseudoLocEnabled(bPseudoLocEnabled);
 		ActiveController->SetColorblindMode(ActiveColorblindMode);
 		ActiveController->RefreshAllElements();
@@ -8566,7 +9801,7 @@ bool SUIForgeThemePreviewTab::SelectFirstElementOfType(bool bPreferText, bool bP
 	{
 		if (!FoundName.IsNone() || !IsValid(W)) { return; }
 		const FString NameStr = W->GetName();
-		if (NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")))
+		if (NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")) || NameStr.StartsWith(TEXT("UIF_SliderFill_")))
 		{
 			return;
 		}
@@ -8616,6 +9851,7 @@ bool SUIForgeThemePreviewTab::CanMutateCustomWidgetTree() const
 		&& IsValid(CustomWidgetBlueprint)
 		&& IsValid(CustomWidgetBlueprint->WidgetTree)
 		&& !bShowBeforeSnapshot
+		&& !bComparingDefaultSkin
 		&& !bShowingThemeSheetOverlay;
 }
 
@@ -8630,6 +9866,7 @@ bool SUIForgeThemePreviewTab::CanEditPreviewTheme() const
 		&& IsValid(PreviewTheme)
 		&& !IsDemoThemeAsset()
 		&& !bShowBeforeSnapshot
+		&& !bComparingDefaultSkin
 		&& !bShowingThemeSheetOverlay;
 }
 
@@ -8690,6 +9927,7 @@ void SUIForgeThemePreviewTab::ApplyLivePreviewEdit()
 		EnsureElementRegisteredInController(SelectedElementName);
 		ActiveController->RefreshElement(SelectedElementName);
 	}
+	RequestOverlayRectRefresh(2);
 	RefreshCanvasOverlayRects();
 }
 
@@ -8702,7 +9940,7 @@ void SUIForgeThemePreviewTab::NotifyThemeEdited(bool bForceDetailsRefresh)
 	{
 		ActiveController->RefreshElement(SelectedElementName);
 	}
-	bNeedsOverlayRectRefresh = true;
+	RequestOverlayRectRefresh(2);
 	if (bForceDetailsRefresh && bShowRawDetailsView && ThemeDetailsView.IsValid())
 	{
 		ThemeDetailsView->ForceRefresh();
@@ -8742,9 +9980,17 @@ bool SUIForgeThemePreviewTab::IsSelectedElementText() const
 	if (SelectedElementName.IsNone()) { return false; }
 	if (IsValid(PreviewWidget) && IsValid(PreviewWidget->WidgetTree))
 	{
-		if (Cast<UTextBlock>(PreviewWidget->WidgetTree->FindWidget(SelectedElementName)) != nullptr)
+		if (UWidget* Found = PreviewWidget->WidgetTree->FindWidget(SelectedElementName))
 		{
-			return true;
+			if (Found->IsA<UTextBlock>())
+			{
+				return true;
+			}
+			// Keep QUICK SWAP / COLOR / STATE cards visible for interactive input controls even when typography/text overrides are set.
+			if (Found->IsA<UEditableTextBox>() || Found->IsA<UCheckBox>() || Found->IsA<USlider>())
+			{
+				return false;
+			}
 		}
 	}
 	if (const FUIForgeElementStyle* S = GetSelectedStyle())
@@ -8776,6 +10022,10 @@ FText SUIForgeThemePreviewTab::GetSelectedTextDisplayValue() const
 		if (const UTextBlock* TB = Cast<UTextBlock>(PreviewWidget->WidgetTree->FindWidget(SelectedElementName)))
 		{
 			return TB->GetText();
+		}
+		if (const UEditableTextBox* ETB = Cast<UEditableTextBox>(PreviewWidget->WidgetTree->FindWidget(SelectedElementName)))
+		{
+			return ETB->GetText();
 		}
 	}
 	return FText::GetEmpty();
@@ -8818,6 +10068,7 @@ void SUIForgeThemePreviewTab::HandleObservedThemeChanged(UUIForgeThemeDataAsset*
 	if (ChangedTheme == ObservedTheme.Get())
 	{
 		RefreshCachedThemeHeader(ChangedTheme);
+		RequestOverlayRectRefresh(2);
 		bNeedsWidgetTreeRefresh = true;
 		if (!bSuppressNextInspectorRebuild)
 		{
@@ -8871,12 +10122,16 @@ void SUIForgeThemePreviewTab::SetTheme(UUIForgeThemeDataAsset* InTheme)
 		return;
 	}
 
-	if (InTheme == PreviewTheme && IsValid(PreviewWidget) && IsValid(ActiveController) && !bShowingThemeSheetOverlay)
+	const bool bWasComparingDefault = bComparingDefaultSkin;
+	ExitCompareDefaultSkinIfActive(false);
+
+	if (!bWasComparingDefault && InTheme == PreviewTheme && IsValid(PreviewWidget) && IsValid(ActiveController) && !bShowingThemeSheetOverlay)
 	{
 		return;
 	}
 
 	ResetPendingTransactions();
+	StopStudioMusicPreview();
 	ActivePreviewState = EUIForgePreviewState::Idle;
 	bPreviewActiveState = false;
 	if (bShowingThemeSheetOverlay)
@@ -8888,7 +10143,7 @@ void SUIForgeThemePreviewTab::SetTheme(UUIForgeThemeDataAsset* InTheme)
 	ClearBeforeToggleBackup();
 	ClearThemeBoardResources();
 	CaptureSessionSnapshot();
-	bNeedsOverlayRectRefresh = true;
+	RequestOverlayRectRefresh(2);
 
 	if (!IsValid(PreviewWidget))
 	{
@@ -8920,7 +10175,13 @@ void SUIForgeThemePreviewTab::SetTheme(UUIForgeThemeDataAsset* InTheme)
 		SyncAccessibilityToActiveController();
 	}
 
+	if (IsValid(ActiveController))
+	{
+		ActiveController->SetAllowEditorAudioPreview(bTestClickMode);
+	}
+
 	SyncDetailsViewObject(PreviewTheme);
+	RefreshHasMatchingDefaultTheme();
 	RebuildWidgetTreeList();
 	RebuildSelectedElementInspector();
 	if (ActiveDrawer == EUIForgeDrawerTab::Themes)
@@ -8947,7 +10208,9 @@ void SUIForgeThemePreviewTab::RefreshPreview()
 void SUIForgeThemePreviewTab::ResetToShowcase()
 {
 	if (!SUIForgeStudioPrivate::IsSafeObjects()) { return; }
+	ExitCompareDefaultSkinIfActive(false);
 	ResetPendingTransactions();
+	StopStudioMusicPreview();
 	CloseThemeSheetPreview();
 	ClearBeforeToggleBackup();
 	CustomWidgetBlueprint = nullptr;
@@ -8968,7 +10231,9 @@ void SUIForgeThemePreviewTab::SwitchCanvasScreen(EUIForgeStudioMode NewMode)
 		return;
 	}
 
+	ExitCompareDefaultSkinIfActive(false);
 	ResetPendingTransactions();
+	StopStudioMusicPreview();
 	CloseThemeSheetPreview();
 	ClearBeforeToggleBackup();
 	CustomWidgetBlueprint = nullptr;
@@ -9021,7 +10286,7 @@ void SUIForgeThemePreviewTab::Tick(const FGeometry& AllottedGeometry, const doub
 		if (SettleFramesRemaining == 0 && PreviewHost.IsValid())
 		{
 			PreviewHost->SetVisibility(bTestClickMode ? EVisibility::Visible : EVisibility::HitTestInvisible);
-			bNeedsOverlayRectRefresh = true;
+			RequestOverlayRectRefresh(2);
 		}
 	}
 
@@ -9084,7 +10349,9 @@ void SUIForgeThemePreviewTab::Tick(const FGeometry& AllottedGeometry, const doub
 	if (CanvasOverlay.IsValid() && !bShowingThemeSheetOverlay)
 	{
 		const FVector2D CurOverlayAbsSize = CanvasOverlay->GetCachedGeometry().GetAbsoluteSize();
-		const bool bOverlayStateChanged = bNeedsOverlayRectRefresh
+		const bool bOverlayStateChanged = (OverlayRectRefreshFrames > 0)
+			|| CanvasOverlay->IsDragging()
+			|| DoesSelectedElementHaveMotionFX()
 			|| !CurOverlayAbsSize.Equals(LastOverlayAbsSize, 0.5)
 			|| !ActiveCanvasDims.Equals(LastOverlayCanvasDims, 0.5)
 			|| !CanvasPanOffset.Equals(LastOverlayPan, 0.25)
@@ -9129,6 +10396,7 @@ void SUIForgeThemePreviewTab::HandleWorldCleanup(UWorld* World, bool bSessionEnd
 {
 	if (!IsValid(PreviewWidget) || PreviewWidget->GetWorld() == World || bSessionEnded || bCleanupResources)
 	{
+		StopStudioMusicPreview();
 		if (IsValid(PreviewWidget))
 		{
 			bNeedsLazyRebuild = true;
@@ -9276,6 +10544,7 @@ void SUIForgeThemePreviewTab::RebuildPreviewWidget()
 
 	if (IsValid(ActiveController))
 	{
+		ActiveController->SetAllowEditorAudioPreview(bTestClickMode);
 		ActiveController->SetPseudoLocEnabled(bPseudoLocEnabled);
 		ActiveController->SetColorblindMode(ActiveColorblindMode);
 		ActiveController->RefreshAllElements();
@@ -9300,6 +10569,7 @@ void SUIForgeThemePreviewTab::RebuildPreviewWidget()
 	}
 
 	SyncDetailsViewObject(PreviewTheme);
+	RefreshHasMatchingDefaultTheme();
 	RebuildWidgetTreeList();
 	RebuildSelectedElementInspector();
 	bNeedsWidgetTreeRefresh = false;
@@ -9364,6 +10634,9 @@ void SUIForgeThemePreviewTab::ClearPreviewWidget()
 	PreviewWidget = nullptr;
 	PreviewSheetTheme = nullptr;
 	SavedLiveThemeBeforeSheet = nullptr;
+	bComparingDefaultSkin = false;
+	SavedVariantThemeBeforeCompare = nullptr;
+	ActiveCompareDefaultTheme = nullptr;
 }
 
 // ============================================================================
@@ -9374,6 +10647,7 @@ FString SUIForgeThemePreviewTab::GetThemePath() const { return IsValid(PreviewTh
 void SUIForgeThemePreviewTab::OnThemePicked(const FAssetData& AssetData)
 {
 	if (!SUIForgeStudioPrivate::IsSafeObjects()) { return; }
+	ExitCompareDefaultSkinIfActive(false);
 	UUIForgeThemeDataAsset* PickedTheme = Cast<UUIForgeThemeDataAsset>(AssetData.GetAsset());
 
 	// One-file auto-pairing: DA_UIF_Theme_<Name> -> WBP_<Name> in the same /Game/ folder.
@@ -9434,6 +10708,7 @@ FString SUIForgeThemePreviewTab::GetCustomWidgetPath() const { return IsValid(Cu
 void SUIForgeThemePreviewTab::OnCustomWidgetPicked(const FAssetData& AssetData)
 {
 	if (!SUIForgeStudioPrivate::IsSafeObjects()) { return; }
+	ExitCompareDefaultSkinIfActive(false);
 	ResetPendingTransactions();
 	// H6: Reset snapshot/sheet state cleanly when switching custom WBP.
 	CloseThemeSheetPreview();
@@ -9510,7 +10785,7 @@ FString SUIForgeThemePreviewTab::GetSelectedSpritePath() const
 }
 void SUIForgeThemePreviewTab::OnSelectedSpritePicked(const FAssetData& AssetData)
 {
-	if (!SUIForgeStudioPrivate::IsSafeObjects() || !IsValid(PreviewTheme) || SelectedElementName.IsNone() || bShowBeforeSnapshot || bShowingThemeSheetOverlay) { return; }
+	if (!CanEditPreviewTheme() || SelectedElementName.IsNone()) { return; }
 	FScopedTransaction Tx(LOCTEXT("PickSprite", "UI Forge: Swap Sprite"));
 	PreviewTheme->Modify();
 	if (FUIForgeElementStyle* S = EnsureSelectedStyleMutable())
@@ -9535,7 +10810,7 @@ FString SUIForgeThemePreviewTab::GetSelectedMaterialPath() const
 }
 void SUIForgeThemePreviewTab::OnSelectedMaterialPicked(const FAssetData& AssetData)
 {
-	if (!SUIForgeStudioPrivate::IsSafeObjects() || !IsValid(PreviewTheme) || SelectedElementName.IsNone() || bShowBeforeSnapshot || bShowingThemeSheetOverlay) { return; }
+	if (!CanEditPreviewTheme() || SelectedElementName.IsNone()) { return; }
 	UMaterialInterface* Mat = Cast<UMaterialInterface>(AssetData.GetAsset());
 	if (IsValid(Mat) && !UUIForgeThemeDataAsset::IsValidUIMaterial(Mat))
 	{
@@ -10240,7 +11515,7 @@ FString SUIForgeThemePreviewTab::GetSelectedSoundPath(int32 SlotIndex) const
 
 void SUIForgeThemePreviewTab::OnSelectedSoundPicked(const FAssetData& AssetData, int32 SlotIndex)
 {
-	if (!SUIForgeStudioPrivate::IsSafeObjects() || !IsValid(PreviewTheme) || SelectedElementName.IsNone() || bShowBeforeSnapshot || bShowingThemeSheetOverlay) { return; }
+	if (!CanEditPreviewTheme() || SelectedElementName.IsNone()) { return; }
 	USoundBase* Sound = Cast<USoundBase>(AssetData.GetAsset());
 	FScopedTransaction Tx(LOCTEXT("PickSound", "UI Forge: Assign Element Sound"));
 	PreviewTheme->Modify();
@@ -10251,6 +11526,292 @@ void SUIForgeThemePreviewTab::OnSelectedSoundPicked(const FAssetData& AssetData,
 		else if (SlotIndex == 2) { S->LockedClickSound = Sound; }
 		NotifyThemeEdited(false);
 	}
+	else { Tx.Cancel(); }
+}
+
+FString SUIForgeThemePreviewTab::GetThemeAudioPath(int32 SlotIndex) const
+{
+	if (!IsValid(PreviewTheme)) { return FString(); }
+	const USoundBase* Snd = nullptr;
+	switch (SlotIndex)
+	{
+	case 0: Snd = PreviewTheme->ScreenMusic.Get(); break;
+	case 1: Snd = PreviewTheme->ScreenOpenSound.Get(); break;
+	case 2: Snd = PreviewTheme->ScreenCloseSound.Get(); break;
+	case 3: Snd = PreviewTheme->DefaultHoverSound.Get(); break;
+	case 4: Snd = PreviewTheme->DefaultClickSound.Get(); break;
+	case 5: Snd = PreviewTheme->DefaultToggleSound.Get(); break;
+	case 6: Snd = PreviewTheme->DefaultSliderTickSound.Get(); break;
+	case 7: Snd = PreviewTheme->DefaultLockedSound.Get(); break;
+	default: break;
+	}
+	return IsValid(Snd) ? Snd->GetPathName() : FString();
+}
+
+void SUIForgeThemePreviewTab::OnThemeAudioPicked(const FAssetData& AssetData, int32 SlotIndex)
+{
+	if (!CanEditPreviewTheme()) { return; }
+	USoundBase* Snd = Cast<USoundBase>(AssetData.GetAsset());
+	FScopedTransaction Tx(LOCTEXT("PickThemeAudioTx", "UI Forge: Assign Screen Audio"));
+	PreviewTheme->Modify();
+	switch (SlotIndex)
+	{
+	case 0: PreviewTheme->ScreenMusic = Snd; break;
+	case 1: PreviewTheme->ScreenOpenSound = Snd; break;
+	case 2: PreviewTheme->ScreenCloseSound = Snd; break;
+	case 3: PreviewTheme->DefaultHoverSound = Snd; break;
+	case 4: PreviewTheme->DefaultClickSound = Snd; break;
+	case 5: PreviewTheme->DefaultToggleSound = Snd; break;
+	case 6: PreviewTheme->DefaultSliderTickSound = Snd; break;
+	case 7: PreviewTheme->DefaultLockedSound = Snd; break;
+	default: Tx.Cancel(); return;
+	}
+	NotifyThemeEdited(false);
+}
+
+void SUIForgeThemePreviewTab::AuditionSound(USoundBase* Sound, bool bAsMusicLoop)
+{
+	if (!GEditor || !IsValid(Sound) || IsEngineExitRequested() || IsGarbageCollecting() || IsRunningCommandlet())
+	{
+		return;
+	}
+	if (!GEditor->CanPlayEditorSound())
+	{
+		return;
+	}
+	if (bAsMusicLoop)
+	{
+		const FString SoundPath = Sound->GetPathName();
+		if (bMusicPreviewPlaying && ActivePreviewMusicPath == SoundPath)
+		{
+			StopStudioMusicPreview();
+			return;
+		}
+		if (bMusicPreviewPlaying)
+		{
+			StopStudioMusicPreview();
+		}
+		if (UAudioComponent* Comp = GEditor->PlayPreviewSound(Sound))
+		{
+			Comp->bIsUISound = true;
+			bMusicPreviewPlaying = true;
+			ActivePreviewMusicPath = SoundPath;
+		}
+	}
+	else
+	{
+		GEditor->PlayEditorSound(Sound);
+	}
+}
+
+void SUIForgeThemePreviewTab::StopStudioMusicPreview()
+{
+	if (bMusicPreviewPlaying && GEditor && !IsEngineExitRequested() && !IsGarbageCollecting())
+	{
+		GEditor->ResetPreviewAudioComponent(nullptr);
+	}
+	bMusicPreviewPlaying = false;
+	ActivePreviewMusicPath.Reset();
+}
+
+TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildScreenAudioCard(const TWeakPtr<SUIForgeThemePreviewTab>& WeakSelf)
+{
+	auto MakeThemeSndRow = [WeakSelf](const FText& Label, int32 SlotIdx, bool bIsMusicRow = false) -> TSharedRef<SWidget>
+	{
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+			[
+				SNew(SBox).WidthOverride(76.0f)
+				[
+					SNew(STextBlock).Text(Label).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+				]
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+			[
+				SNew(SObjectPropertyEntryBox)
+				.AllowedClass(USoundBase::StaticClass())
+				.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+				.ObjectPath_Lambda([WeakSelf, SlotIdx]() { auto S = WeakSelf.Pin(); return S.IsValid() ? S->GetThemeAudioPath(SlotIdx) : FString(); })
+				.OnObjectChanged_Lambda([WeakSelf, SlotIdx](const FAssetData& AD) { if (auto S = WeakSelf.Pin()) { S->OnThemeAudioPicked(AD, SlotIdx); } })
+				.AllowClear(true)
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4, 0, 0, 0)
+			[
+				SNew(SButton)
+				.ButtonStyle(&FUIForgeStyle::DefaultButtonStyle())
+				.ContentPadding(FMargin(6, 2))
+				.ToolTipText(bIsMusicRow ? LOCTEXT("PlayMusicTip", "Play or stop Screen Music preview.") : LOCTEXT("PlayThemeSndTip", "Preview this sound live."))
+				.OnClicked_Lambda([WeakSelf, SlotIdx, bIsMusicRow]()
+				{
+					if (auto S = WeakSelf.Pin())
+					{
+						if (bIsMusicRow && S->bMusicPreviewPlaying)
+						{
+							S->StopStudioMusicPreview();
+							return FReply::Handled();
+						}
+						const FString Path = S->GetThemeAudioPath(SlotIdx);
+						if (!Path.IsEmpty())
+						{
+							if (USoundBase* Snd = LoadObject<USoundBase>(nullptr, *Path))
+							{
+								S->AuditionSound(Snd, bIsMusicRow);
+							}
+						}
+					}
+					return FReply::Handled();
+				})
+				[
+					SNew(STextBlock)
+					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
+					.ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentCyan()))
+					.Text_Lambda([WeakSelf, bIsMusicRow]()
+					{
+						auto S = WeakSelf.Pin();
+						return (bIsMusicRow && S.IsValid() && S->bMusicPreviewPlaying) ? LOCTEXT("StopGlyph", "■") : LOCTEXT("PlayGlyph", "▶");
+					})
+				]
+			];
+	};
+
+	return FUIForgeStyle::MakeCard(
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				FUIForgeStyle::MakeSectionTitle(LOCTEXT("ScreenAudioHdr", "SCREEN AUDIO (MUSIC & OPEN SFX)"), FUIForgeStyle::AccentAmber(), 11)
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0, 0, 0)
+			[
+				FUIForgeStyle::MakeInfoBadge(LOCTEXT("InfoScreenAudio", "Assign background looping music or jingle, screen/box/tooltip open & close sounds, and Theme-wide default button/checkbox/slider one-shots."))
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.0f) [ SNullWidget::NullWidget ]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				SNew(SCheckBox)
+				.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+				.IsChecked_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return (S.IsValid() && IsValid(S->PreviewTheme) && S->PreviewTheme->bEnableUIAudio) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+				.OnCheckStateChanged_Lambda([WeakSelf](ECheckBoxState NS)
+				{
+					auto S = WeakSelf.Pin();
+					if (!S.IsValid() || !S->CanEditPreviewTheme()) { return; }
+					FScopedTransaction Tx(LOCTEXT("ToggleUIAudioTx", "UI Forge: Toggle UI Audio"));
+					S->PreviewTheme->Modify();
+					S->PreviewTheme->bEnableUIAudio = (NS == ECheckBoxState::Checked);
+					if (!S->PreviewTheme->bEnableUIAudio) { S->StopStudioMusicPreview(); }
+					S->NotifyThemeEdited(false);
+				})
+				[
+					SNew(STextBlock).Text(LOCTEXT("UIAudioOnLbl", "Enabled")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+				]
+			]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeThemeSndRow(LOCTEXT("ThSndMusic", "Screen Music"), 0, true) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 6)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+			[
+				SNew(SCheckBox)
+				.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+				.IsChecked_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return (S.IsValid() && IsValid(S->PreviewTheme) && S->PreviewTheme->bLoopScreenMusic) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+				.OnCheckStateChanged_Lambda([WeakSelf](ECheckBoxState NS)
+				{
+					auto S = WeakSelf.Pin();
+					if (!S.IsValid() || !S->CanEditPreviewTheme()) { return; }
+					FScopedTransaction Tx(LOCTEXT("ToggleLoopMusicTx", "UI Forge: Toggle Loop Screen Music"));
+					S->PreviewTheme->Modify();
+					S->PreviewTheme->bLoopScreenMusic = (NS == ECheckBoxState::Checked);
+					S->NotifyThemeEdited(false);
+				})
+				[
+					SNew(STextBlock).Text(LOCTEXT("LoopMusicLbl", "Loop")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+				]
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+			[
+				SNew(STextBlock).Text(LOCTEXT("MusVolLbl", "Vol")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0, 0, 6, 0)
+			[
+				SNew(SSpinBox<float>)
+				.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+				.MinValue(0.0f).MaxValue(2.0f).Delta(0.05f)
+				.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+				.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return (S.IsValid() && IsValid(S->PreviewTheme)) ? S->PreviewTheme->ScreenMusicVolume : 0.45f; })
+				.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("MusVolTx", "UI Forge: Edit Music Volume")); S->PreviewTheme->Modify(); } })
+				.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("MusVolTx", "UI Forge: Edit Music Volume")); S->PreviewTheme->Modify(); } S->PreviewTheme->ScreenMusicVolume = FMath::Clamp(V, 0.0f, 2.0f); })
+				.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+				.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("MusVolTx", "UI Forge: Edit Music Volume")); S->PreviewTheme->Modify(); } S->PreviewTheme->ScreenMusicVolume = FMath::Clamp(V, 0.0f, 2.0f); S->NotifyThemeEdited(false); S->PendingEditTx.Reset(); })
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
+			[
+				SNew(STextBlock).Text(LOCTEXT("MusFadeLbl", "Fade")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.0f)
+			[
+				SNew(SSpinBox<float>)
+				.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+				.MinValue(0.0f).MaxValue(4.0f).Delta(0.05f)
+				.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+				.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return (S.IsValid() && IsValid(S->PreviewTheme)) ? S->PreviewTheme->ScreenMusicFadeSec : 0.35f; })
+				.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("MusFadeTx", "UI Forge: Edit Music Fade")); S->PreviewTheme->Modify(); } })
+				.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("MusFadeTx", "UI Forge: Edit Music Fade")); S->PreviewTheme->Modify(); } S->PreviewTheme->ScreenMusicFadeSec = FMath::Clamp(V, 0.0f, 4.0f); })
+				.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+				.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("MusFadeTx", "UI Forge: Edit Music Fade")); S->PreviewTheme->Modify(); } S->PreviewTheme->ScreenMusicFadeSec = FMath::Clamp(V, 0.0f, 4.0f); S->NotifyThemeEdited(false); S->PendingEditTx.Reset(); })
+			]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeThemeSndRow(LOCTEXT("ThSndOpen", "Open Box/Tip"), 1) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeThemeSndRow(LOCTEXT("ThSndClose", "Close Sound"), 2) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 3)
+		[
+			SNew(STextBlock).Text(LOCTEXT("ThDefSfxHdr", "THEME DEFAULT ONE-SHOTS")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentCyan()))
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeThemeSndRow(LOCTEXT("ThSndHover", "Def. Hover"), 3) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeThemeSndRow(LOCTEXT("ThSndClick", "Def. Click"), 4) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeThemeSndRow(LOCTEXT("ThSndToggle", "Def. Toggle"), 5) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeThemeSndRow(LOCTEXT("ThSndTick", "Slider Tick"), 6) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ MakeThemeSndRow(LOCTEXT("ThSndLock", "Def. Locked"), 7) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 4, 0)
+			[
+				SNew(STextBlock).Text(LOCTEXT("SfxVolLbl", "SFX Vol")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0, 0, 6, 0)
+			[
+				SNew(SSpinBox<float>)
+				.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+				.MinValue(0.0f).MaxValue(2.0f).Delta(0.05f)
+				.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+				.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return (S.IsValid() && IsValid(S->PreviewTheme)) ? S->PreviewTheme->UIAudioVolume : 0.85f; })
+				.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SfxVolTx", "UI Forge: Edit SFX Volume")); S->PreviewTheme->Modify(); } })
+				.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SfxVolTx", "UI Forge: Edit SFX Volume")); S->PreviewTheme->Modify(); } S->PreviewTheme->UIAudioVolume = FMath::Clamp(V, 0.0f, 2.0f); })
+				.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+				.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SfxVolTx", "UI Forge: Edit SFX Volume")); S->PreviewTheme->Modify(); } S->PreviewTheme->UIAudioVolume = FMath::Clamp(V, 0.0f, 2.0f); S->NotifyThemeEdited(false); S->PendingEditTx.Reset(); })
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 4, 0)
+			[
+				SNew(STextBlock).Text(LOCTEXT("SfxJitterLbl", "Jitter")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 8)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.0f)
+			[
+				SNew(SSpinBox<float>)
+				.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+				.MinValue(0.0f).MaxValue(0.25f).Delta(0.01f)
+				.ToolTipText(LOCTEXT("SfxJitterTip", "Subtle random pitch variation (±range) for tactile one-shots."))
+				.IsEnabled_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme(); })
+				.Value_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); return (S.IsValid() && IsValid(S->PreviewTheme)) ? S->PreviewTheme->UIAudioPitchJitter : 0.04f; })
+				.OnBeginSliderMovement_Lambda([WeakSelf]() { auto S = WeakSelf.Pin(); if (S.IsValid() && S->CanEditPreviewTheme()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SfxJitterTx", "UI Forge: Edit SFX Pitch Jitter")); S->PreviewTheme->Modify(); } })
+				.OnValueChanged_Lambda([WeakSelf](float V) { auto S = WeakSelf.Pin(); if (!S.IsValid() || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) return; if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SfxJitterTx", "UI Forge: Edit SFX Pitch Jitter")); S->PreviewTheme->Modify(); } S->PreviewTheme->UIAudioPitchJitter = FMath::Clamp(V, 0.0f, 0.25f); })
+				.OnEndSliderMovement_Lambda([WeakSelf](float) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; S->PendingEditTx.Reset(); if (S->CanEditPreviewTheme()) S->NotifyThemeEdited(false); })
+				.OnValueCommitted_Lambda([WeakSelf](float V, ETextCommit::Type CT) { auto S = WeakSelf.Pin(); if (!S.IsValid()) return; if (CT == ETextCommit::OnCleared || !S->CanEditPreviewTheme() || !FMath::IsFinite(V)) { if (S->PendingEditTx.IsValid()) { S->PendingEditTx->Cancel(); S->PendingEditTx.Reset(); } return; } if (!S->PendingEditTx.IsValid()) { S->PendingEditTx = MakeUnique<FScopedTransaction>(LOCTEXT("SfxJitterTx", "UI Forge: Edit SFX Pitch Jitter")); S->PreviewTheme->Modify(); } S->PreviewTheme->UIAudioPitchJitter = FMath::Clamp(V, 0.0f, 0.25f); S->NotifyThemeEdited(false); S->PendingEditTx.Reset(); })
+			]
+		],
+		FMargin(12, 10));
 }
 
 void SUIForgeThemePreviewTab::SyncAccessibilityToActiveController()
@@ -10361,7 +11922,7 @@ void SUIForgeThemePreviewTab::HandleCanvasOffsetChanged(FName ElementName, FVect
 			EnsureElementRegisteredInController(ElementName);
 			ActiveController->RefreshElement(ElementName);
 		}
-		bNeedsOverlayRectRefresh = true;
+		RequestOverlayRectRefresh(2);
 	}
 }
 
@@ -10382,13 +11943,13 @@ void SUIForgeThemePreviewTab::HandleCanvasSizeChanged(FName ElementName, FVector
 			EnsureElementRegisteredInController(ElementName);
 			ActiveController->RefreshElement(ElementName);
 		}
-		bNeedsOverlayRectRefresh = true;
+		RequestOverlayRectRefresh(2);
 	}
 }
 
 void SUIForgeThemePreviewTab::HandleCanvasDragEnded(FName ElementName)
 {
-	if (bShowBeforeSnapshot || bShowingThemeSheetOverlay) { return; }
+	if (!CanEditPreviewTheme()) { return; }
 	if (IsValid(PreviewTheme))
 	{
 		PreviewTheme->OnThemeChanged.Broadcast(PreviewTheme);
@@ -10418,6 +11979,7 @@ void SUIForgeThemePreviewTab::OpenThemeSheetPreview(UUIForgeThemeDataAsset* Shee
 		return;
 	}
 
+	ExitCompareDefaultSkinIfActive(true);
 	ResetPendingTransactions();
 	if (!bShowingThemeSheetOverlay)
 	{
@@ -10809,7 +12371,7 @@ FReply SUIForgeThemePreviewTab::HandleImportPNGClicked()
 	const bool bSaved = UPackage::SavePackage(Package, NewTex, *PackageFilename, SaveArgs);
 
 	bTextureCacheValid = false;
-	bAssetsShowSprites = true;
+	ActiveAssetTab = EUIForgeAssetLibraryTab::Sprites;
 	if (ActiveAssetScope == EUIForgeAssetScope::Plugin)
 	{
 		ActiveAssetScope = EUIForgeAssetScope::All;
@@ -10822,6 +12384,198 @@ FReply SUIForgeThemePreviewTab::HandleImportPNGClicked()
 		bSaved
 			? FText::Format(LOCTEXT("PNGImportOK", "Imported & saved {0} to {1}!"), FText::FromString(AssetName), FText::FromString(DestFolder))
 			: FText::Format(LOCTEXT("PNGImportUnsaved", "Imported {0} (unsaved — Ctrl+S to save)."), FText::FromString(AssetName)),
+		true);
+	return FReply::Handled();
+}
+
+FReply SUIForgeThemePreviewTab::HandleImportFontClicked()
+{
+	if (!SUIForgeStudioPrivate::IsSafeObjects() || !FSlateApplication::IsInitialized() || IsRunningCommandlet() || !CanEditPreviewTheme())
+	{
+		return FReply::Handled();
+	}
+
+	IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::TryGet();
+	if (!DesktopPlatform)
+	{
+		ShowStudioToast(LOCTEXT("NoDesktopPlatFont", "OS file dialog is unavailable."), false);
+		return FReply::Handled();
+	}
+
+	const void* ParentWindowHandle = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr);
+	TArray<FString> SelectedFiles;
+	const bool bPicked = DesktopPlatform->OpenFileDialog(
+		ParentWindowHandle,
+		TEXT("Import TTF/OTF Font into UI Forge Library"),
+		FPaths::ProjectDir(),
+		TEXT(""),
+		TEXT("Font Files (*.ttf;*.otf)|*.ttf;*.otf"),
+		EFileDialogFlags::None,
+		SelectedFiles);
+	if (!bPicked || SelectedFiles.Num() == 0)
+	{
+		return FReply::Handled();
+	}
+
+	const FString SourceFile = SelectedFiles[0];
+	if (!IFileManager::Get().FileExists(*SourceFile))
+	{
+		ShowStudioToast(LOCTEXT("FontFileMissing", "Selected font file does not exist."), false);
+		return FReply::Handled();
+	}
+
+	const FString Ext = FPaths::GetExtension(SourceFile).ToLower();
+	if (Ext != TEXT("ttf") && Ext != TEXT("otf"))
+	{
+		ShowStudioToast(LOCTEXT("OnlyFontExtAllowed", "Only .ttf and .otf font files are supported."), false);
+		return FReply::Handled();
+	}
+
+	const int64 FileSize = IFileManager::Get().FileSize(*SourceFile);
+	constexpr int64 MaxFontBytes = 64LL * 1024LL * 1024LL;
+	if (FileSize <= 0 || FileSize >= MaxFontBytes)
+	{
+		ShowStudioToast(LOCTEXT("BadFontSize", "Font file must be larger than 0 bytes and smaller than 64 MiB."), false);
+		return FReply::Handled();
+	}
+
+	const FString DestFolder = TEXT("/Game/UIForgeAssets/Fonts");
+	const FString DestDiskDir = FPaths::ProjectContentDir() / TEXT("UIForgeAssets/Fonts");
+	IFileManager::Get().MakeDirectory(*DestDiskDir, true);
+
+	FString BaseName = FUIForgePresetCatalog::SanitizeSafePackageName(FPaths::GetBaseFilename(SourceFile), TEXT("UIF_Font"));
+	BaseName = BaseName.Left(59);
+	if (!FPackageName::IsValidLongPackageName(DestFolder + TEXT("/") + BaseName))
+	{
+		ShowStudioToast(LOCTEXT("BadFontPkgName", "Could not generate a valid package name for this font."), false);
+		return FReply::Handled();
+	}
+
+	TStrongObjectPtr<UAssetImportTask> Task(NewObject<UAssetImportTask>(GetTransientPackage()));
+	if (!Task.IsValid())
+	{
+		ShowStudioToast(LOCTEXT("FontTaskFail", "Failed to create AssetImportTask for font import."), false);
+		return FReply::Handled();
+	}
+	Task->Filename = SourceFile;
+	Task->DestinationPath = DestFolder;
+	Task->DestinationName = BaseName;
+	Task->bAutomated = true;
+	Task->bReplaceExisting = false;
+	Task->bSave = true;
+
+	IAssetTools::Get().ImportAssetTasks({ Task.Get() });
+
+	UFont* ImportedFont = nullptr;
+	UFontFace* ImportedFontFace = nullptr;
+	for (UObject* Obj : Task->GetObjects())
+	{
+		if (!IsValid(Obj)) { continue; }
+		if (!ImportedFont)
+		{
+			ImportedFont = Cast<UFont>(Obj);
+		}
+		if (!ImportedFontFace)
+		{
+			ImportedFontFace = Cast<UFontFace>(Obj);
+		}
+	}
+
+	// Automated UFontFileImportFactory imports a UFontFace without prompting to wrap it in a UFont.
+	// Create/save a companion composite UFont asset so UTextBlock / FSlateFontInfo can reference it directly.
+	bool bFontSavedOk = true;
+	if (!IsValid(ImportedFont) && IsValid(ImportedFontFace))
+	{
+		const FString FontAssetName = BaseName + TEXT("_Font");
+		const FString FontPackagePath = DestFolder + TEXT("/") + FontAssetName;
+		if (FPackageName::IsValidLongPackageName(FontPackagePath))
+		{
+			UPackage* FontPackage = CreatePackage(*FontPackagePath);
+			if (IsValid(FontPackage))
+			{
+				FontPackage->FullyLoad();
+				UObject* ExistingObj = FindObject<UObject>(FontPackage, *FontAssetName);
+				if (IsValid(ExistingObj) && !ExistingObj->IsA<UFont>())
+				{
+					ShowStudioToast(LOCTEXT("FontCollisionFail", "Cannot create font wrapper: a different asset already uses that name."), false);
+					return FReply::Handled();
+				}
+				UFont* ExistingFont = Cast<UFont>(ExistingObj);
+				if (IsValid(ExistingFont))
+				{
+					ExistingFont->Modify();
+					ImportedFont = ExistingFont;
+				}
+				else
+				{
+					TStrongObjectPtr<UFontFactory> FontFactory(NewObject<UFontFactory>(GetTransientPackage()));
+					if (FontFactory.IsValid())
+					{
+						FontFactory->bEditAfterNew = false;
+						ImportedFont = Cast<UFont>(FontFactory->FactoryCreateNew(
+							UFont::StaticClass(),
+							FontPackage,
+							*FontAssetName,
+							RF_Public | RF_Standalone | RF_Transactional,
+							nullptr,
+							GWarn));
+					}
+				}
+				if (IsValid(ImportedFont))
+				{
+					ImportedFont->FontCacheType = EFontCacheType::Runtime;
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7)
+					FCompositeFont& MutableCompositeFont = ImportedFont->GetMutableInternalCompositeFont();
+#else
+					FCompositeFont& MutableCompositeFont = ImportedFont->CompositeFont;
+#endif
+					MutableCompositeFont.DefaultTypeface.Fonts.Reset();
+					FTypefaceEntry& DefaultEntry = MutableCompositeFont.DefaultTypeface.Fonts.AddDefaulted_GetRef();
+					DefaultEntry.Name = FName(TEXT("Default"));
+					DefaultEntry.Font = FFontData(ImportedFontFace);
+					FAssetRegistryModule::AssetCreated(ImportedFont);
+					FontPackage->MarkPackageDirty();
+
+					const FString PackageFilename = FPackageName::LongPackageNameToFilename(FontPackagePath, FPackageName::GetAssetPackageExtension());
+					IFileManager::Get().MakeDirectory(*FPaths::GetPath(PackageFilename), true);
+					FSavePackageArgs SaveArgs;
+					SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+					SaveArgs.Error = GError;
+					bFontSavedOk = UPackage::SavePackage(FontPackage, ImportedFont, *PackageFilename, SaveArgs);
+				}
+			}
+		}
+	}
+
+	if (!IsValid(ImportedFont) || !ImportedFont->GetPathName().StartsWith(TEXT("/Game/UIForgeAssets/Fonts/")))
+	{
+		ShowStudioToast(LOCTEXT("FontImportFail", "Font import failed or did not produce a valid UFont asset."), false);
+		return FReply::Handled();
+	}
+	if (!bFontSavedOk)
+	{
+		ShowStudioToast(LOCTEXT("FontSaveFail", "Font imported in memory, but failed to save to disk. Check disk space or file permissions."), false);
+	}
+
+	if (!SelectedElementName.IsNone() && CanEditPreviewTheme())
+	{
+		FScopedTransaction Tx(LOCTEXT("AssignImportedFontTx", "UI Forge: Import & Assign Font"));
+		PreviewTheme->Modify();
+		if (FUIForgeElementStyle* S = EnsureSelectedStyleMutable(TEXT("05. Text Labels")))
+		{
+			S->FontObject = ImportedFont;
+			S->TypefaceName = NAME_None;
+			NotifyThemeEdited(false);
+			RebuildSelectedElementInspector();
+			ShowStudioToast(
+				FText::Format(LOCTEXT("FontImportAssignedOK", "Imported & assigned font {0}."), FText::FromString(ImportedFont->GetName())),
+				true);
+			return FReply::Handled();
+		}
+	}
+
+	ShowStudioToast(
+		FText::Format(LOCTEXT("FontImportSavedOK", "Imported font {0} to {1}."), FText::FromString(ImportedFont->GetName()), FText::FromString(DestFolder)),
 		true);
 	return FReply::Handled();
 }
@@ -10881,7 +12635,7 @@ int32 SUIForgeThemePreviewTab::SyncWidgetsIntoTheme(UWidgetTree* WidgetTree, UUI
 
 		const FName ElemName = ChildWidget->GetFName();
 		const FString NameStr = ElemName.ToString();
-		if (ElemName.IsNone() || NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")))
+		if (ElemName.IsNone() || NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")) || NameStr.StartsWith(TEXT("UIF_SliderFill_")))
 		{
 			return;
 		}
@@ -10911,7 +12665,7 @@ int32 SUIForgeThemePreviewTab::SyncWidgetsIntoTheme(UWidgetTree* WidgetTree, UUI
 
 FReply SUIForgeThemePreviewTab::HandleSyncWidgetsClicked()
 {
-	if (!SUIForgeStudioPrivate::IsSafeObjects() || bShowBeforeSnapshot || bShowingThemeSheetOverlay) { return FReply::Handled(); }
+	if (!CanEditPreviewTheme()) { return FReply::Handled(); }
 	if (!IsValid(PreviewTheme) || !IsValid(PreviewWidget) || !IsValid(PreviewWidget->WidgetTree))
 	{
 		ShowStudioToast(LOCTEXT("SyncWidgetsMissing", "Select both an active Theme and a live Widget screen first."), false);
@@ -10963,7 +12717,7 @@ FReply SUIForgeThemePreviewTab::HandleSyncWidgetsClicked()
 
 void SUIForgeThemePreviewTab::HandleToggleElementVisibility(FName ElementName)
 {
-	if (!SUIForgeStudioPrivate::IsSafeObjects() || !IsValid(PreviewTheme) || ElementName.IsNone() || bShowBeforeSnapshot || bShowingThemeSheetOverlay)
+	if (!CanEditPreviewTheme() || ElementName.IsNone())
 	{
 		return;
 	}
@@ -11075,7 +12829,7 @@ void SUIForgeThemePreviewTab::HandleAddWidgetClicked(EUIForgeAddWidgetKind Kind)
 
 void SUIForgeThemePreviewTab::HandleDeleteWidget(FName ElementName)
 {
-	if (!SUIForgeStudioPrivate::IsSafeObjects() || ElementName.IsNone() || bShowBeforeSnapshot || bShowingThemeSheetOverlay)
+	if (!SUIForgeStudioPrivate::IsSafeObjects() || ElementName.IsNone() || bShowBeforeSnapshot || bComparingDefaultSkin || bShowingThemeSheetOverlay)
 	{
 		return;
 	}
@@ -11938,9 +13692,9 @@ FReply SUIForgeThemePreviewTab::HandleDuplicateThemeClicked() { OpenCopyAndRenam
 FReply SUIForgeThemePreviewTab::HandleSaveThemeClicked()
 {
 	if (!SUIForgeStudioPrivate::IsSafeObjects()) { return FReply::Handled(); }
-	if (bShowBeforeSnapshot || bShowingThemeSheetOverlay)
+	if (bShowBeforeSnapshot || bComparingDefaultSkin || bShowingThemeSheetOverlay)
 	{
-		ShowStudioToast(LOCTEXT("CannotSaveWhileBefore", "Exit 'SHOWING: BEFORE' or Theme Sheet Preview before saving."), false);
+		ShowStudioToast(LOCTEXT("CannotSaveWhileBefore", "Exit 'Compare Default', 'SHOWING: BEFORE', or Theme Sheet Preview before saving."), false);
 		return FReply::Handled();
 	}
 
@@ -12106,6 +13860,7 @@ FReply SUIForgeThemePreviewTab::HandleRevertSelectedClicked()
 {
 	if (!CanEditPreviewTheme() || SelectedElementName.IsNone() || !SessionSnapshot.bValid) { return FReply::Handled(); }
 	ResetPendingTransactions();
+	StopStudioMusicPreview();
 	ActivePreviewState = EUIForgePreviewState::Idle;
 	bPreviewActiveState = false;
 	if (const FUIForgeElementStyle* Snap = SessionSnapshot.Elements.Find(SelectedElementName))
@@ -12518,6 +14273,27 @@ void SUIForgeThemePreviewTab::HandleCanvasGuidesChanged(const TArray<float>& InV
 	SaveGuidesToConfig(InVGuides, InHGuides);
 }
 
+bool SUIForgeThemePreviewTab::DoesSelectedElementHaveMotionFX() const
+{
+	if (SelectedElementName.IsNone() || !IsValid(PreviewTheme))
+	{
+		return false;
+	}
+	const FUIForgeElementStyle* Style = PreviewTheme->FindElementStyle(SelectedElementName);
+	if (!Style)
+	{
+		return false;
+	}
+	for (const FUIForgeFXLayer& Layer : Style->FXLayers)
+	{
+		if (Layer.bEnabled && !Layer.bIsOverlayEffect && Layer.LayerType != EUIForgeFXLayerType::MaterialOverlay)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 bool SUIForgeThemePreviewTab::HandleQueryCanvasDragMetrics(FName ElementName, FVector2D& OutOffset, FVector2D& OutSize)
 {
 	OutOffset = FVector2D::ZeroVector;
@@ -12526,26 +14302,33 @@ bool SUIForgeThemePreviewTab::HandleQueryCanvasDragMetrics(FName ElementName, FV
 	{
 		return false;
 	}
+	bool bFoundAny = false;
 	if (IsValid(PreviewTheme))
 	{
 		if (const FUIForgeElementStyle* S = PreviewTheme->FindElementStyle(ElementName))
 		{
 			OutOffset = S->PositionOffset;
 			OutSize = S->SizeOverride;
-			return true;
+			bFoundAny = true;
 		}
 	}
-	for (const FUIForgeCanvasElementRect& R : LastCanvasRects)
+	// Per-axis fallback to live unscaled LastCanvasRects size when SizeOverride axis is unset (<= 4.0).
+	if (OutSize.X <= 4.0 || OutSize.Y <= 4.0)
 	{
-		if (R.ElementName == ElementName)
+		for (const FUIForgeCanvasElementRect& R : LastCanvasRects)
 		{
-			const double SX = FMath::Max(FMath::Abs(R.RenderScale.X), 0.05);
-			const double SY = FMath::Max(FMath::Abs(R.RenderScale.Y), 0.05);
-			OutSize = FVector2D(R.Size.X / SX, R.Size.Y / SY);
-			return true;
+			if (R.ElementName == ElementName)
+			{
+				const double SX = FMath::Max(FMath::Abs(R.RenderScale.X), 0.05);
+				const double SY = FMath::Max(FMath::Abs(R.RenderScale.Y), 0.05);
+				if (OutSize.X <= 4.0) { OutSize.X = R.Size.X / SX; }
+				if (OutSize.Y <= 4.0) { OutSize.Y = R.Size.Y / SY; }
+				bFoundAny = true;
+				break;
+			}
 		}
 	}
-	return false;
+	return bFoundAny;
 }
 
 bool SUIForgeThemePreviewTab::IsSelectedElementStretchedCanvas() const
@@ -12616,6 +14399,356 @@ void SUIForgeThemePreviewTab::AlignSelectedElementToCanvas(int32 AlignAxis, int3
 	else { Tx.Cancel(); }
 }
 
+TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildScreenContextMenuContent()
+{
+	TWeakPtr<SUIForgeThemePreviewTab> WeakSelf = SharedThis(this);
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+
+	if (!ActiveUIProjectPath.IsEmpty() && SUIForgeStudioPrivate::IsSafeObjects())
+	{
+		TArray<FUIForgeProjectInfo> Projects;
+		FUIForgePresetCatalog::ListUIProjects(Projects);
+		for (const FUIForgeProjectInfo& Proj : Projects)
+		{
+			if (!Proj.RootPath.Equals(ActiveUIProjectPath, ESearchCase::IgnoreCase) || Proj.ScreenWBPs.Num() == 0)
+			{
+				continue;
+			}
+			Box->AddSlot().AutoHeight().Padding(6, 3, 6, 2)
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(FString::Printf(TEXT("PROJECT SCREENS (%s)"), *Proj.Name)))
+				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
+				.ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentAmber()))
+			];
+
+			TMap<FString, FString> LowerToCanon;
+			for (const FString& W : Proj.ScreenWBPs) { LowerToCanon.Add(W.ToLower(), W); }
+			TMap<FString, FString> ChildToParent;
+			TMap<FString, FString> ChildToLabel;
+			TMap<FString, TArray<FString>> ParentToChildren;
+			if (const UUIForgeEditorSettings* Settings = GetDefault<UUIForgeEditorSettings>())
+			{
+				for (const FUIForgeScreenHierarchyEntry& E : Settings->ScreenHierarchy)
+				{
+					if (!E.ProjectRootPath.Equals(Proj.RootPath, ESearchCase::IgnoreCase)) { continue; }
+					const FString* CC = LowerToCanon.Find(E.ChildWBPPath.ToLower());
+					const FString* CP = LowerToCanon.Find(E.ParentWBPPath.ToLower());
+					if (!CC || !CP || CC->Equals(*CP, ESearchCase::IgnoreCase) || ChildToParent.Contains(*CC)) { continue; }
+					ChildToParent.Add(*CC, *CP);
+					ChildToLabel.Add(*CC, E.LinkLabel.IsEmpty() ? TEXT("POPUP") : E.LinkLabel);
+					ParentToChildren.FindOrAdd(*CP).Add(*CC);
+				}
+			}
+
+			TSet<FString> Visited;
+			TFunction<void(const FString&, int32)> EmitNode = [&](const FString& WBPPath, int32 Depth)
+			{
+				if (Visited.Contains(WBPPath.ToLower()) || Depth > 4) { return; }
+				Visited.Add(WBPPath.ToLower());
+				const FString Clean = FSoftObjectPath(WBPPath).GetAssetName();
+				const bool bIsCur = IsValid(CustomWidgetBlueprint) && CustomWidgetBlueprint->GetPathName().Equals(WBPPath, ESearchCase::IgnoreCase);
+				const FString* LblPtr = ChildToLabel.Find(WBPPath);
+				const FString Prefix = Depth > 0 ? TEXT("|- ") : (bIsCur ? TEXT("> ") : TEXT("- "));
+				Box->AddSlot().AutoHeight().Padding(FMargin(6.0f + 12.0f * static_cast<float>(Depth), 1.0f, 6.0f, 1.0f))
+				[
+					SNew(SButton)
+					.ButtonStyle(&FUIForgeStyle::GhostButtonStyle())
+					.ContentPadding(FMargin(6.0f, 3.0f))
+					.OnClicked_Lambda([WeakSelf, WBPPath, Root = Proj.RootPath]()
+					{
+						if (auto S = WeakSelf.Pin()) { S->OpenProjectScreenAsset(WBPPath, Root); }
+						FSlateApplication::Get().DismissAllMenus();
+						return FReply::Handled();
+					})
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+						[
+							SNew(STextBlock)
+							.Text(FText::FromString(Prefix + Clean))
+							.Font(FCoreStyle::GetDefaultFontStyle(bIsCur ? "Bold" : "Regular", 9))
+							.ColorAndOpacity(FSlateColor(bIsCur ? FUIForgeStyle::AccentCyan() : FUIForgeStyle::TextPrimary()))
+						]
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0, 0, 0)
+						[
+							SNew(SBox).Visibility((Depth > 0 && LblPtr && !LblPtr->IsEmpty()) ? EVisibility::Visible : EVisibility::Collapsed)
+							[
+								FUIForgeStyle::MakeBadgePill(
+									FText::FromString(LblPtr ? LblPtr->ToUpper() : FString()),
+									FUIForgeStyle::AccentAmber() * FLinearColor(1, 1, 1, 0.16f),
+									FUIForgeStyle::AccentAmber(),
+									FUIForgeStyle::AccentAmber() * FLinearColor(1, 1, 1, 0.45f), 8)
+							]
+						]
+					]
+				];
+				if (const TArray<FString>* Kids = ParentToChildren.Find(WBPPath))
+				{
+					for (const FString& K : *Kids) { EmitNode(K, Depth + 1); }
+				}
+			};
+			for (const FString& W : Proj.ScreenWBPs) { if (!ChildToParent.Contains(W)) { EmitNode(W, 0); } }
+			for (const FString& W : Proj.ScreenWBPs) { if (!Visited.Contains(W.ToLower())) { EmitNode(W, ChildToParent.Contains(W) ? 2 : 0); } }
+			break;
+		}
+	}
+
+	Box->AddSlot().AutoHeight().Padding(6, 6, 6, 2)
+	[
+		SNew(STextBlock)
+		.Text(LOCTEXT("MenuBuiltinTemplates", "BUILT-IN TEMPLATES"))
+		.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
+		.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+	];
+	auto AddTemplateItem = [&](const FText& Label, EUIForgeStudioMode Mode)
+	{
+		Box->AddSlot().AutoHeight().Padding(6, 1)
+		[
+			SNew(SButton)
+			.ButtonStyle(&FUIForgeStyle::GhostButtonStyle())
+			.ContentPadding(FMargin(6.0f, 3.0f))
+			.OnClicked_Lambda([WeakSelf, Mode]()
+			{
+				if (auto S = WeakSelf.Pin()) { S->SwitchCanvasScreen(Mode); }
+				FSlateApplication::Get().DismissAllMenus();
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Text(Label)
+				.Font(FCoreStyle::GetDefaultFontStyle((!IsValid(CustomWidgetBlueprint) && ActiveMode == Mode) ? "Bold" : "Regular", 9))
+				.ColorAndOpacity(FSlateColor((!IsValid(CustomWidgetBlueprint) && ActiveMode == Mode) ? FUIForgeStyle::AccentCyan() : FUIForgeStyle::TextPrimary()))
+			]
+		];
+	};
+	AddTemplateItem(LOCTEXT("MenuTmplARPG", "Action RPG HUD"), EUIForgeStudioMode::ActionRPGHUD);
+	AddTemplateItem(LOCTEXT("MenuTmplShow", "Showcase Lab"), EUIForgeStudioMode::MaterialLab);
+	AddTemplateItem(LOCTEXT("MenuTmplMenu", "Main Menu"), EUIForgeStudioMode::MainMenu);
+	AddTemplateItem(LOCTEXT("MenuTmplInv", "Inventory Loadout"), EUIForgeStudioMode::InventoryLoadout);
+	AddTemplateItem(LOCTEXT("MenuTmplLoot", "Victory Loot Modal"), EUIForgeStudioMode::VictoryLootModal);
+
+	Box->AddSlot().AutoHeight().Padding(6, 8, 6, 2)
+	[
+		SNew(STextBlock)
+		.Text(LOCTEXT("MenuPickCustomWBP", "PICK / BROWSE CUSTOM WBP..."))
+		.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
+		.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+	];
+	Box->AddSlot().AutoHeight().Padding(6, 2, 6, 4)
+	[
+		SNew(SBox).MinDesiredWidth(260.0f)
+		[
+			SNew(SObjectPropertyEntryBox)
+			.AllowedClass(UWidgetBlueprint::StaticClass())
+			.ObjectPath(this, &SUIForgeThemePreviewTab::GetCustomWidgetPath)
+			.OnObjectChanged(this, &SUIForgeThemePreviewTab::OnCustomWidgetPicked)
+			.AllowClear(true)
+			.DisplayUseSelected(true)
+			.DisplayBrowse(true)
+		]
+	];
+
+	return SNew(SBorder)
+		.BorderImage(FUIForgeStyle::CardBrush())
+		.Padding(FMargin(4.0f))
+		[
+			SNew(SBox).MinDesiredWidth(280.0f)
+			[
+				Box
+			]
+		];
+}
+
+TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildSkinContextMenuContent()
+{
+	TWeakPtr<SUIForgeThemePreviewTab> WeakSelf = SharedThis(this);
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+
+	if (!ActiveUIProjectPath.IsEmpty() && SUIForgeStudioPrivate::IsSafeObjects())
+	{
+		Box->AddSlot().AutoHeight().Padding(6, 3, 6, 2)
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("MenuProjectSkins", "PROJECT SKINS (Swappable Themes)"))
+			.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
+			.ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentCyan()))
+		];
+
+		auto AddSkinItem = [&](const FString& VarName, const FString& Label, bool bIsDefault)
+		{
+			const bool bSelected = (!IsDemoThemeAsset()) && (bIsDefault ? ActiveProjectVariantName.IsEmpty() : ActiveProjectVariantName.Equals(VarName, ESearchCase::IgnoreCase));
+			Box->AddSlot().AutoHeight().Padding(6, 1)
+			[
+				SNew(SButton)
+				.ButtonStyle(&FUIForgeStyle::GhostButtonStyle())
+				.ContentPadding(FMargin(6.0f, 3.0f))
+				.OnClicked_Lambda([WeakSelf, VarName]()
+				{
+					if (auto S = WeakSelf.Pin()) { S->SelectProjectVariant(VarName); }
+					FSlateApplication::Get().DismissAllMenus();
+					return FReply::Handled();
+				})
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString((bSelected ? TEXT("> ") : TEXT("  ")) + Label))
+					.Font(FCoreStyle::GetDefaultFontStyle(bSelected ? "Bold" : "Regular", 9))
+					.ColorAndOpacity(FSlateColor(bSelected ? (bIsDefault ? FUIForgeStyle::AccentCyan() : FUIForgeStyle::AccentAmber()) : FUIForgeStyle::TextPrimary()))
+				]
+			];
+		};
+
+		AddSkinItem(FString(), TEXT("Default"), true);
+		TArray<FUIForgeProjectInfo> Projects;
+		FUIForgePresetCatalog::ListUIProjects(Projects);
+		for (const FUIForgeProjectInfo& Proj : Projects)
+		{
+			if (Proj.RootPath.Equals(ActiveUIProjectPath, ESearchCase::IgnoreCase))
+			{
+				for (const FString& Var : Proj.VariantNames)
+				{
+					AddSkinItem(Var, Var, false);
+				}
+				break;
+			}
+		}
+
+		Box->AddSlot().AutoHeight().Padding(6, 4, 6, 2)
+		[
+			FUIForgeStyle::MakeActionButton(
+				LOCTEXT("MenuCreateEventSkin", "+ Create Event Skin..."),
+				FUIForgeStyle::AmberButtonStyle(),
+				FUIForgeStyle::TextOnAccent(),
+				FOnClicked::CreateLambda([WeakSelf]()
+				{
+					FSlateApplication::Get().DismissAllMenus();
+					if (auto S = WeakSelf.Pin()) { S->OpenDuplicateVariantModal(S->ActiveUIProjectPath); }
+					return FReply::Handled();
+				}),
+				!bComparingDefaultSkin, FMargin(8.0f, 4.0f), 9)
+		];
+	}
+
+	Box->AddSlot().AutoHeight().Padding(6, 8, 6, 2)
+	[
+		SNew(STextBlock)
+		.Text(LOCTEXT("MenuPickCustomTheme", "PICK / BROWSE THEME ASSET..."))
+		.Font(FCoreStyle::GetDefaultFontStyle("Bold", 8))
+		.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+	];
+	Box->AddSlot().AutoHeight().Padding(6, 2, 6, 4)
+	[
+		SNew(SBox).MinDesiredWidth(260.0f)
+		[
+			SNew(SObjectPropertyEntryBox)
+			.AllowedClass(UUIForgeThemeDataAsset::StaticClass())
+			.ObjectPath(this, &SUIForgeThemePreviewTab::GetThemePath)
+			.OnObjectChanged(this, &SUIForgeThemePreviewTab::OnThemePicked)
+			.AllowClear(true)
+			.DisplayUseSelected(true)
+			.DisplayBrowse(true)
+		]
+	];
+
+	return SNew(SBorder)
+		.BorderImage(FUIForgeStyle::CardBrush())
+		.Padding(FMargin(4.0f))
+		[
+			SNew(SBox).MinDesiredWidth(280.0f)
+			[
+				Box
+			]
+		];
+}
+
+TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildEventSkinCanvasStrip()
+{
+	TWeakPtr<SUIForgeThemePreviewTab> WeakSelf = SharedThis(this);
+	return SNew(SBorder)
+		.Visibility_Lambda([WeakSelf]()
+		{
+			auto S = WeakSelf.Pin();
+			const bool bShow = S.IsValid() && !S->ActiveUIProjectPath.IsEmpty() && !S->ActiveProjectVariantName.IsEmpty() && !S->IsDemoThemeAsset();
+			return bShow ? EVisibility::Visible : EVisibility::Collapsed;
+		})
+		.BorderImage(FUIForgeStyle::SolidWhiteBrush())
+		.BorderBackgroundColor(FSlateColor(FUIForgeStyle::CardBg()))
+		.Padding(FMargin(0.0f))
+		[
+			SNew(SHorizontalBox)
+			// 2px Amber Accent Bar
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SBox).WidthOverride(3.0f)
+				[
+					SNew(SBorder)
+					.BorderImage(FUIForgeStyle::SolidWhiteBrush())
+					.BorderBackgroundColor(FSlateColor(FUIForgeStyle::AccentAmber()))
+				]
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center).Padding(10.0f, 4.0f)
+			[
+				SNew(STextBlock)
+				.Text_Lambda([WeakSelf]()
+				{
+					auto S = WeakSelf.Pin();
+					if (!S.IsValid()) { return FText::GetEmpty(); }
+					if (S->bComparingDefaultSkin)
+					{
+						return FText::Format(LOCTEXT("ComparingDefaultStripTxt", "PREVIEWING DEFAULT SKIN (Read-Only)  •  Active variant '{0}' is safe"), FText::FromString(S->ActiveProjectVariantName));
+					}
+					return FText::Format(LOCTEXT("EventSkinStripTxt", "Styling SKIN: {0}  •  Default skin is untouched"), FText::FromString(S->ActiveProjectVariantName));
+				})
+				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+				.ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentAmber()))
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.0f, 3.0f, 8.0f, 3.0f)
+			[
+				SNew(SButton)
+				.ButtonStyle(&FUIForgeStyle::DefaultButtonStyle())
+				.ContentPadding(FMargin(9.0f, 3.0f))
+				.IsEnabled_Lambda([WeakSelf]()
+				{
+					auto S = WeakSelf.Pin();
+					return S.IsValid() && (S->bComparingDefaultSkin || S->bHasMatchingDefaultTheme);
+				})
+				.ToolTipText_Lambda([WeakSelf]()
+				{
+					auto S = WeakSelf.Pin();
+					if (!S.IsValid() || S->bComparingDefaultSkin)
+					{
+						return LOCTEXT("ExitCompareDefTip", "Return to editing your Event / Variant skin.");
+					}
+					return S->bHasMatchingDefaultTheme
+						? LOCTEXT("CompareDefTipOK", "Temporarily preview the matching Default skin (non-destructive — SAVE & editing are locked while comparing).")
+						: LOCTEXT("CompareDefTipNone", "No matching Default theme found for this screen.");
+				})
+				.OnClicked_Lambda([WeakSelf]()
+				{
+					if (auto S = WeakSelf.Pin())
+					{
+						S->SetCompareDefaultSkin(!S->bComparingDefaultSkin);
+					}
+					return FReply::Handled();
+				})
+				[
+					SNew(STextBlock)
+					.Text_Lambda([WeakSelf]()
+					{
+						auto S = WeakSelf.Pin();
+						return (S.IsValid() && S->bComparingDefaultSkin) ? LOCTEXT("ShowingDefaultBtn", "Showing: Default") : LOCTEXT("CompareDefaultBtn", "Compare Default");
+					})
+					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+					.ColorAndOpacity_Lambda([WeakSelf]()
+					{
+						auto S = WeakSelf.Pin();
+						return FSlateColor((S.IsValid() && S->bComparingDefaultSkin) ? FUIForgeStyle::AccentAmber() : FUIForgeStyle::TextPrimary());
+					})
+				]
+			]
+		];
+}
+
 TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildThemeActionsMenuContent()
 {
 	TWeakPtr<SUIForgeThemePreviewTab> WeakSelf = SharedThis(this);
@@ -12638,7 +14771,7 @@ TSharedRef<SWidget> SUIForgeThemePreviewTab::BuildThemeActionsMenuContent()
 	};
 
 	const TAttribute<bool> HasThemeAttr = TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && IsValid(S->PreviewTheme); });
-	const TAttribute<bool> CanSyncAttr = TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && IsValid(S->PreviewTheme) && IsValid(S->PreviewWidget) && !S->bShowBeforeSnapshot; });
+	const TAttribute<bool> CanSyncAttr = TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanEditPreviewTheme() && IsValid(S->PreviewWidget); });
 	const TAttribute<bool> CanBuildAttr = TAttribute<bool>::CreateLambda([WeakSelf]() { auto S = WeakSelf.Pin(); return S.IsValid() && S->CanMutateCustomWidgetTree() && IsValid(S->PreviewTheme); });
 
 	return SNew(SBorder)
@@ -14574,72 +16707,433 @@ void SUIForgeThemePreviewTab::OpenCreateProjectModal()
 	}
 }
 
+UUIForgeThemeDataAsset* SUIForgeThemePreviewTab::ResolveMatchingDefaultTheme() const
+{
+	if (ActiveUIProjectPath.IsEmpty() || !SUIForgeStudioPrivate::IsSafeObjects())
+	{
+		return nullptr;
+	}
+	TArray<FString> DefaultPaths;
+	FUIForgePresetCatalog::ListProjectThemes(ActiveUIProjectPath, FString(), DefaultPaths);
+	if (DefaultPaths.Num() == 0)
+	{
+		return nullptr;
+	}
+
+	FString TargetName;
+	if (IsValid(PreviewTheme))
+	{
+		TargetName = PreviewTheme->GetName();
+	}
+	else if (IsValid(CustomWidgetBlueprint))
+	{
+		const FString WBPName = CustomWidgetBlueprint->GetName();
+		const FString Suffix = (WBPName.StartsWith(TEXT("WBP_")) && WBPName.Len() > 4) ? WBPName.Mid(4) : WBPName;
+		TargetName = TEXT("DA_UIF_Theme_") + Suffix;
+	}
+
+	if (!TargetName.IsEmpty())
+	{
+		for (const FString& Path : DefaultPaths)
+		{
+			if (FSoftObjectPath(Path).GetAssetName().Equals(TargetName, ESearchCase::IgnoreCase))
+			{
+				return LoadObject<UUIForgeThemeDataAsset>(nullptr, *Path);
+			}
+		}
+	}
+	return nullptr;
+}
+
+void SUIForgeThemePreviewTab::RefreshHasMatchingDefaultTheme()
+{
+	bHasMatchingDefaultTheme = (!ActiveUIProjectPath.IsEmpty() && !ActiveProjectVariantName.IsEmpty() && !IsDemoThemeAsset() && ResolveMatchingDefaultTheme() != nullptr);
+}
+
+void SUIForgeThemePreviewTab::ApplyLivePreviewThemeOnly(UUIForgeThemeDataAsset* DisplayTheme)
+{
+	if (!IsValid(PreviewWidget) || !SUIForgeStudioPrivate::IsSafeObjects())
+	{
+		return;
+	}
+	if (UUIForgeShowcaseWidget* Showcase = Cast<UUIForgeShowcaseWidget>(PreviewWidget))
+	{
+		Showcase->ApplyPreviewTheme(DisplayTheme);
+		ActiveController = Showcase->Controller;
+	}
+	else if (UUIForgeTemplateWidget* TemplateWidget = Cast<UUIForgeTemplateWidget>(PreviewWidget))
+	{
+		TemplateWidget->ApplyTemplateTheme(DisplayTheme);
+		ActiveController = TemplateWidget->Controller;
+	}
+	else
+	{
+		if (IsValid(CustomWidgetController))
+		{
+			CustomWidgetController->SwapTheme(DisplayTheme);
+		}
+		else if (IsValid(DisplayTheme))
+		{
+			CustomWidgetController = UUIForgeBlueprintLibrary::ApplyUIForgeTheme(PreviewWidget, DisplayTheme, true);
+		}
+		ActiveController = CustomWidgetController;
+		SyncAccessibilityToActiveController();
+	}
+	RequestOverlayRectRefresh(2);
+}
+
+void SUIForgeThemePreviewTab::SetCompareDefaultSkin(bool bEnable)
+{
+	if (!SUIForgeStudioPrivate::IsSafeObjects() || bComparingDefaultSkin == bEnable)
+	{
+		return;
+	}
+	if (bEnable)
+	{
+		if (ActiveProjectVariantName.IsEmpty() || !IsValid(PreviewTheme) || IsDemoThemeAsset())
+		{
+			return;
+		}
+		UUIForgeThemeDataAsset* DefaultTheme = ResolveMatchingDefaultTheme();
+		if (!IsValid(DefaultTheme))
+		{
+			ShowStudioToast(LOCTEXT("NoDefaultThemeToCompare", "No matching Default theme found for this screen."), false);
+			return;
+		}
+		if (bShowBeforeSnapshot)
+		{
+			ApplySnapshotComparison(false);
+		}
+		ResetPendingTransactions();
+		SavedVariantThemeBeforeCompare = PreviewTheme;
+		ActiveCompareDefaultTheme = DefaultTheme;
+		bComparingDefaultSkin = true;
+		// Non-destructive: PreviewTheme stays pinned to the variant; ONLY the live display swaps!
+		ApplyLivePreviewThemeOnly(ActiveCompareDefaultTheme);
+		RebuildWidgetTreeList();
+		RebuildSelectedElementInspector();
+	}
+	else
+	{
+		ExitCompareDefaultSkinIfActive(true);
+	}
+}
+
+void SUIForgeThemePreviewTab::ExitCompareDefaultSkinIfActive(bool bRestoreLiveDisplay)
+{
+	if (!bComparingDefaultSkin && !IsValid(SavedVariantThemeBeforeCompare) && !IsValid(ActiveCompareDefaultTheme))
+	{
+		return;
+	}
+	UUIForgeThemeDataAsset* RestoreTheme = IsValid(SavedVariantThemeBeforeCompare) ? SavedVariantThemeBeforeCompare.Get() : PreviewTheme.Get();
+	bComparingDefaultSkin = false;
+	SavedVariantThemeBeforeCompare = nullptr;
+	ActiveCompareDefaultTheme = nullptr;
+
+	if (bRestoreLiveDisplay && SUIForgeStudioPrivate::IsSafeObjects() && IsValid(PreviewWidget))
+	{
+		ApplyLivePreviewThemeOnly(RestoreTheme);
+		RebuildWidgetTreeList();
+		RebuildSelectedElementInspector();
+	}
+}
+
 void SUIForgeThemePreviewTab::OpenDuplicateVariantModal(const FString& ProjectRootPath)
 {
-	if (!FSlateApplication::IsInitialized() || ProjectRootPath.IsEmpty()) { return; }
-	TSharedRef<FString> VarVal = MakeShared<FString>(TEXT("Halloween"));
+	if (!FSlateApplication::IsInitialized() || ProjectRootPath.IsEmpty() || !SUIForgeStudioPrivate::IsSafeObjects()) { return; }
+	FString NormRoot = ProjectRootPath;
+	while (NormRoot.EndsWith(TEXT("/"))) { NormRoot.LeftChopInline(1); }
+	if (!UUIForgeEditorSettings::IsValidProjectFolderPath(NormRoot))
+	{
+		ShowStudioToast(LOCTEXT("DupVarBadProjRoot", "Invalid project root path."), false);
+		return;
+	}
+
+	if (TSharedPtr<SWindow> Prev = ActiveDuplicateVariantModalWindow.Pin())
+	{
+		Prev->RequestDestroyWindow();
+	}
+	ActiveDuplicateVariantModalWindow.Reset();
+
+	const FString ProjectName = FPaths::GetCleanFilename(NormRoot);
+	const bool bCanSingleScreen = IsValid(PreviewTheme) && !IsDemoThemeAsset()
+		&& PreviewTheme->GetPathName().StartsWith(NormRoot + TEXT("/"), ESearchCase::IgnoreCase);
+	const FString ActiveScreenName = GetScreenDisplayLabel(ActiveMode);
+
+	TSharedRef<FString> VarVal = MakeShared<FString>(TEXT("Winter"));
+	TSharedRef<bool> bAllScreensScope = MakeShared<bool>(true);
 	TSharedRef<bool> bOk = MakeShared<bool>(false);
 	TSharedPtr<SEditableTextBox> VarBox;
 
 	TSharedRef<SWindow> Win = SNew(SWindow)
-		.Title(LOCTEXT("DupVarTitle", "Duplicate Project as Event Variant"))
+		.Title(LOCTEXT("DupVarTitleV2", "Create New Event Skin"))
 		.SizingRule(ESizingRule::Autosized)
 		.SupportsMaximize(false)
 		.SupportsMinimize(false)
 		.IsTopmostWindow(true);
 	TWeakPtr<SWindow> WeakWin = Win;
+	ActiveDuplicateVariantModalWindow = Win;
+
+	auto MakeScopeOption = [bAllScreensScope](bool bThisIsAll, const FText& TitleText, const FText& SubText, bool bEnabled) -> TSharedRef<SWidget>
+	{
+		return SNew(SButton)
+			.ButtonStyle(&FUIForgeStyle::GhostButtonStyle())
+			.ContentPadding(FMargin(0.0f))
+			.IsEnabled(bEnabled)
+			.OnClicked_Lambda([bAllScreensScope, bThisIsAll]()
+			{
+				*bAllScreensScope = bThisIsAll;
+				return FReply::Handled();
+			})
+			[
+				SNew(SBorder)
+				.BorderImage(FUIForgeStyle::DarkWellBrush())
+				.BorderBackgroundColor_Lambda([bAllScreensScope, bThisIsAll]()
+				{
+					return FSlateColor((*bAllScreensScope == bThisIsAll)
+						? (FUIForgeStyle::AccentAmber() * FLinearColor(1, 1, 1, 0.25f))
+						: FUIForgeStyle::BorderSteel() * FLinearColor(1, 1, 1, 0.2f));
+				})
+				.Padding(FMargin(10.0f, 7.0f))
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+					[
+						SNew(STextBlock)
+						.Text_Lambda([bAllScreensScope, bThisIsAll]() { return (*bAllScreensScope == bThisIsAll) ? FText::FromString(TEXT("◉")) : FText::FromString(TEXT("○")); })
+						.Font(FCoreStyle::GetDefaultFontStyle("Bold", 11))
+						.ColorAndOpacity_Lambda([bAllScreensScope, bThisIsAll]() { return FSlateColor((*bAllScreensScope == bThisIsAll) ? FUIForgeStyle::AccentAmber() : FUIForgeStyle::TextMuted()); })
+					]
+					+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SNew(STextBlock)
+							.Text(TitleText)
+							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+							.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 1, 0, 0)
+						[
+							SNew(STextBlock)
+							.Text(SubText)
+							.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
+							.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+							.AutoWrapText(true)
+						]
+					]
+				]
+			];
+	};
 
 	Win->SetContent(
-		SNew(SBorder).BorderImage(FUIForgeStyle::CardBrush()).Padding(FMargin(18.0f))
+		SNew(SBorder)
+		.BorderImage(FUIForgeStyle::CardBrush())
+		.Padding(FMargin(18.0f))
 		[
-			SNew(SBox).WidthOverride(360.0f)
+			SNew(SBox).WidthOverride(430.0f)
 			[
 				SNew(SVerticalBox)
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6) [ SNew(STextBlock).Text(LOCTEXT("DupVarPrompt", "Copies DA_UIF_Theme_* into Variants/<Name>/ while keeping WBP_* references intact.")).Font(FCoreStyle::GetDefaultFontStyle("Regular", 9)).ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted())).AutoWrapText(true) ]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 12) [ SAssignNew(VarBox, SEditableTextBox).Text(FText::FromString(*VarVal)).Font(FCoreStyle::GetDefaultFontStyle("Regular", 10)) ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("DupVarHdrV2", "CREATE NEW EVENT SKIN"))
+					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 11))
+					.ColorAndOpacity(FSlateColor(FUIForgeStyle::AccentAmber()))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("DupVarNameLbl", "Event / Skin Name (e.g. Winter, Halloween, Void):"))
+					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+					.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
+				[
+					SAssignNew(VarBox, SEditableTextBox)
+					.Text(FText::FromString(*VarVal))
+					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 10))
+					.OnTextChanged_Lambda([VarVal](const FText& NewText) { *VarVal = NewText.ToString(); })
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("DupVarScopeLbl", "Scope:"))
+					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+					.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
+				[
+					MakeScopeOption(
+						true,
+						FText::Format(LOCTEXT("ScopeAllTitle", "All screens in {0} (Recommended — 1-click swap)"), FText::FromString(ProjectName)),
+						LOCTEXT("ScopeAllSub", "Duplicates every Default Theme Data Asset into /Variants/<Name>/."),
+						true)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
+				[
+					MakeScopeOption(
+						false,
+						FText::Format(LOCTEXT("ScopeOneTitle", "Only this screen ({0})"), FText::FromString(ActiveScreenName)),
+						bCanSingleScreen
+							? LOCTEXT("ScopeOneSubOK", "Duplicates only the active theme into /Variants/<Name>/.")
+							: LOCTEXT("ScopeOneSubDis", "Open a project /Game/ theme to duplicate a single screen."),
+						bCanSingleScreen)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 12)
+				[
+					SNew(SBorder)
+					.BorderImage(FUIForgeStyle::DarkWellBrush())
+					.Padding(FMargin(10.0f, 7.0f))
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)
+						[
+							SNew(STextBlock)
+							.Text_Lambda([VarVal]()
+							{
+								const FString Clean = FUIForgePresetCatalog::SanitizeSafePackageName(*VarVal, TEXT("Event"));
+								return FText::FromString(FString::Printf(TEXT("• Clones colors, sprites, fonts & FX into /Variants/%s/"), *Clean));
+							})
+							.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+							.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextPrimary()))
+						]
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SNew(STextBlock)
+							.Text(LOCTEXT("DupVarBullet2", "• Blueprint layout stays shared — Default skin stays untouched"))
+							.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+							.ColorAndOpacity(FSlateColor(FUIForgeStyle::TextMuted()))
+						]
+					]
+				]
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)
 				[
 					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0) [ FUIForgeStyle::MakeActionButton(LOCTEXT("VarCancel", "Cancel"), FUIForgeStyle::DefaultButtonStyle(), FUIForgeStyle::TextPrimary(), FOnClicked::CreateLambda([WeakWin](){ if (auto W = WeakWin.Pin()){ W->RequestDestroyWindow(); } return FReply::Handled(); }), true, FMargin(12, 5), 9) ]
-					+ SHorizontalBox::Slot().AutoWidth() [ FUIForgeStyle::MakeActionButton(LOCTEXT("VarDup", "Duplicate"), FUIForgeStyle::AmberButtonStyle(), FUIForgeStyle::TextOnAccent(), FOnClicked::CreateLambda([bOk, WeakWin, VarVal, WeakVB = TWeakPtr<SEditableTextBox>(VarBox)](){ if (auto VB = WeakVB.Pin()){ *VarVal = VB->GetText().ToString(); } *bOk = true; if (auto W = WeakWin.Pin()){ W->RequestDestroyWindow(); } return FReply::Handled(); }), true, FMargin(14, 5), 9) ]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
+					[
+						FUIForgeStyle::MakeActionButton(
+							LOCTEXT("VarCancel", "Cancel"),
+							FUIForgeStyle::DefaultButtonStyle(),
+							FUIForgeStyle::TextPrimary(),
+							FOnClicked::CreateLambda([WeakWin]()
+							{
+								if (auto W = WeakWin.Pin()) { W->RequestDestroyWindow(); }
+								return FReply::Handled();
+							}),
+							true, FMargin(12, 5), 9)
+					]
+					+ SHorizontalBox::Slot().AutoWidth()
+					[
+						FUIForgeStyle::MakeActionButton(
+							LOCTEXT("VarCreateSwitch", "Create & Switch ->"),
+							FUIForgeStyle::AmberButtonStyle(),
+							FUIForgeStyle::TextOnAccent(),
+							FOnClicked::CreateLambda([bOk, WeakWin, VarVal, WeakVB = TWeakPtr<SEditableTextBox>(VarBox)]()
+							{
+								if (auto VB = WeakVB.Pin()) { *VarVal = VB->GetText().ToString(); }
+								*bOk = true;
+								if (auto W = WeakWin.Pin()) { W->RequestDestroyWindow(); }
+								return FReply::Handled();
+							}),
+							TAttribute<bool>::CreateLambda([VarVal, WeakVB = TWeakPtr<SEditableTextBox>(VarBox)]()
+							{
+								const FString Raw = WeakVB.IsValid() ? WeakVB.Pin()->GetText().ToString() : *VarVal;
+								const FString Clean = FUIForgePresetCatalog::SanitizeSafePackageName(Raw, TEXT(""));
+								return !Clean.IsEmpty() && !FUIForgePresetCatalog::IsWindowsReservedName(Clean);
+							}),
+							FMargin(14, 5), 9)
+					]
 				]
 			]
 		]);
 
 	FSlateApplication::Get().AddModalWindow(Win, SharedThis(this));
+	ActiveDuplicateVariantModalWindow.Reset();
 	if (!*bOk || !SUIForgeStudioPrivate::IsSafeObjects()) { return; }
 
-	int32 CopiedCount = 0;
-	FString VarFolder, Err;
-	if (FUIForgePresetCatalog::DuplicateProjectAsVariant(ProjectRootPath, *VarVal, CopiedCount, VarFolder, Err))
+	const FString SafeVariant = FUIForgePresetCatalog::SanitizeSafePackageName(*VarVal, TEXT(""));
+	const FString TargetVarFolder = NormRoot / TEXT("Variants") / SafeVariant;
+	if (SafeVariant.IsEmpty() || FUIForgePresetCatalog::IsWindowsReservedName(SafeVariant) || !UUIForgeEditorSettings::IsValidProjectFolderPath(TargetVarFolder))
 	{
-		ActiveProjectVariantName = FUIForgePresetCatalog::SanitizeSafePackageName(*VarVal, TEXT("Variant"));
-		RebuildThemesPanel();
-		if (CopiedCount == 0)
+		ShowStudioToast(LOCTEXT("DupVarInvalidName", "Invalid event skin name. Use letters, numbers, or underscores."), false);
+		return;
+	}
+
+	ExitCompareDefaultSkinIfActive(false);
+
+	if (*bAllScreensScope)
+	{
+		int32 CopiedCount = 0;
+		FString VarFolder, Err;
+		if (FUIForgePresetCatalog::DuplicateProjectAsVariant(NormRoot, SafeVariant, CopiedCount, VarFolder, Err))
 		{
-			if (!IsEngineExitRequested() && FSlateApplication::IsInitialized())
+			ActiveUIProjectPath = NormRoot;
+			SelectProjectVariant(SafeVariant);
+			if (CopiedCount == 0)
 			{
-				FNotificationInfo Info(LOCTEXT("DupVarZeroWarn", "Variant already exists — 0 new theme(s) copied."));
-				Info.ExpireDuration = 5.0f;
-				Info.bUseSuccessFailIcons = false;
-				Info.Image = FAppStyle::GetBrush(TEXT("Icons.WarningWithColor"));
-				Info.bFireAndForget = true;
-				FSlateNotificationManager::Get().AddNotification(Info);
+				ShowStudioToast(FText::Format(LOCTEXT("DupVarZeroSwitch", "Switched to existing '{0}' skin (0 new themes overwritten)."), FText::FromString(SafeVariant)), false);
+			}
+			else
+			{
+				ShowStudioToast(FText::Format(LOCTEXT("DupVarOK", "Created & switched to '{0}' skin ({1} theme(s) cloned)."), FText::FromString(SafeVariant), FText::AsNumber(CopiedCount)), true);
 			}
 		}
 		else
 		{
-			ShowStudioToast(FText::Format(LOCTEXT("DupVarOK", "Created variant '{0}' ({1} theme(s) copied)."), FText::FromString(ActiveProjectVariantName), FText::AsNumber(CopiedCount)), true);
+			ShowStudioToast(FText::FromString(Err), false);
 		}
 	}
-	else
+	else if (bCanSingleScreen)
 	{
-		ShowStudioToast(FText::FromString(Err), false);
+		const FString AssetName = PreviewTheme->GetName();
+		const FString TargetPkg = TargetVarFolder / AssetName;
+		const FString TargetObj = TargetPkg + TEXT(".") + AssetName;
+		UUIForgeThemeDataAsset* ResultTheme = nullptr;
+		if (FPackageName::DoesPackageExist(TargetPkg))
+		{
+			ResultTheme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *TargetObj);
+			if (IsValid(ResultTheme))
+			{
+				ActiveUIProjectPath = NormRoot;
+				ActiveProjectVariantName = SafeVariant;
+				SetTheme(ResultTheme);
+				RebuildThemesPanel();
+				ShowStudioToast(FText::Format(LOCTEXT("SingleVarExists", "Skin '{0}/{1}' already exists — switched without overwriting."), FText::FromString(SafeVariant), FText::FromString(AssetName)), false);
+			}
+			else
+			{
+				ShowStudioToast(LOCTEXT("SingleVarLoadFail", "Variant package exists but failed to load."), false);
+			}
+		}
+		else
+		{
+			IAssetTools& AssetTools = FAssetToolsModule::GetModule().Get();
+			if (UObject* Dup = AssetTools.DuplicateAsset(AssetName, TargetVarFolder, PreviewTheme))
+			{
+				Dup->MarkPackageDirty();
+				ResultTheme = Cast<UUIForgeThemeDataAsset>(Dup);
+			}
+			if (IsValid(ResultTheme))
+			{
+				ActiveUIProjectPath = NormRoot;
+				ActiveProjectVariantName = SafeVariant;
+				SetTheme(ResultTheme);
+				RebuildThemesPanel();
+				ShowStudioToast(FText::Format(LOCTEXT("SingleVarOK", "Created & switched to '{0}' skin for {1}."), FText::FromString(SafeVariant), FText::FromString(AssetName)), true);
+			}
+			else
+			{
+				ShowStudioToast(LOCTEXT("SingleVarCreateFail", "Failed to duplicate theme asset into Variants folder."), false);
+			}
+		}
 	}
 }
 
 void SUIForgeThemePreviewTab::SelectUIProject(const FString& ProjectRootPath)
 {
+	ExitCompareDefaultSkinIfActive(true);
 	ActiveUIProjectPath = ProjectRootPath;
 	ActiveProjectVariantName.Reset();
 	if (SUIForgeStudioPrivate::IsSafeObjects())
@@ -14650,6 +17144,7 @@ void SUIForgeThemePreviewTab::SelectUIProject(const FString& ProjectRootPath)
 			Settings->SaveConfig();
 		}
 	}
+	RefreshHasMatchingDefaultTheme();
 	RebuildThemesPanel();
 }
 
@@ -14686,6 +17181,11 @@ void SUIForgeThemePreviewTab::SelectProjectVariant(const FString& VariantName)
 				FText::FromString(Loaded->GetName())), true);
 		}
 	}
+	if (!bLoadedTheme)
+	{
+		ExitCompareDefaultSkinIfActive(true);
+	}
+	RefreshHasMatchingDefaultTheme();
 	if (!bLoadedTheme || ActiveDrawer != EUIForgeDrawerTab::Themes)
 	{
 		RebuildThemesPanel();
@@ -15281,6 +17781,7 @@ void SUIForgeThemePreviewTab::OpenProjectScreenAsset(const FString& WBPObjectPat
 		MatchedTheme = LoadObject<UUIForgeThemeDataAsset>(nullptr, *MatchedThemePath);
 	}
 
+	ExitCompareDefaultSkinIfActive(false);
 	ResetPendingTransactions();
 	CloseThemeSheetPreview();
 	ClearBeforeToggleBackup();
@@ -15311,6 +17812,7 @@ void SUIForgeThemePreviewTab::OpenProjectScreenAsset(const FString& WBPObjectPat
 	}
 
 	SyncScreenPickerWithActiveScreen();
+	RefreshHasMatchingDefaultTheme();
 	RebuildPreviewWidget();
 	CaptureSessionSnapshot();
 	SelectFirstElementOfType(true, true, true);
@@ -16026,6 +18528,7 @@ void SUIForgeThemePreviewTab::RebuildWorkspaceRoot()
 void SUIForgeThemePreviewTab::ToggleLightDarkTheme()
 {
 	ResetPendingTransactions();
+	StopStudioMusicPreview();
 	if (FSlateApplication::IsInitialized())
 	{
 		if (TSharedPtr<SWindow> MotionWin = ActiveMotionModalWindow.Pin())
@@ -16099,7 +18602,7 @@ void SUIForgeThemePreviewTab::SetCanvasZoom(float NewZoom, bool bPersist)
 {
 	const float SafeZoom = FMath::IsFinite(NewZoom) ? FMath::Clamp(NewZoom, 0.25f, 2.0f) : 1.0f;
 	CanvasZoom = SafeZoom;
-	bNeedsOverlayRectRefresh = true;
+	RequestOverlayRectRefresh(2);
 	if (bPersist && SUIForgeStudioPrivate::IsSafeObjects())
 	{
 		if (UUIForgeEditorSettings* Settings = GetMutableDefault<UUIForgeEditorSettings>())
@@ -16113,7 +18616,7 @@ void SUIForgeThemePreviewTab::SetCanvasZoom(float NewZoom, bool bPersist)
 void SUIForgeThemePreviewTab::ResetCanvasZoomAndPan()
 {
 	CanvasPanOffset = FVector2D::ZeroVector;
-	bNeedsOverlayRectRefresh = true;
+	RequestOverlayRectRefresh(2);
 	SetCanvasZoom(1.0f, true);
 }
 
@@ -16122,7 +18625,7 @@ void SUIForgeThemePreviewTab::PanCanvasBy(const FVector2D& DeltaScreenPx)
 	if (!FMath::IsFinite(DeltaScreenPx.X) || !FMath::IsFinite(DeltaScreenPx.Y)) { return; }
 	CanvasPanOffset.X = FMath::Clamp(CanvasPanOffset.X + DeltaScreenPx.X, -2400.0, 2400.0);
 	CanvasPanOffset.Y = FMath::Clamp(CanvasPanOffset.Y + DeltaScreenPx.Y, -2400.0, 2400.0);
-	bNeedsOverlayRectRefresh = true;
+	RequestOverlayRectRefresh(2);
 }
 
 FReply SUIForgeThemePreviewTab::HandleAddOverlayFXPreset(FName PresetId)

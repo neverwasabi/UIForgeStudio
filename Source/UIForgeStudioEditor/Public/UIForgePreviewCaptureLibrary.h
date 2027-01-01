@@ -77,6 +77,18 @@ public:
 		int32 Width = 1600,
 		int32 Height = 900);
 
+	/**
+	 * Instantiates a UWidgetBlueprint via CreateWidget, binds an optional UUIForgeThemeDataAsset,
+	 * ticks the controller once for active FX/shader overlays, captures to PNG, and cleans up cleanly.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Editor")
+	static bool CaptureWidgetBlueprintWithThemeToPNG(
+		UWidgetBlueprint* WidgetBP,
+		UUIForgeThemeDataAsset* Theme,
+		const FString& OutputPNGPath,
+		int32 Width = 1600,
+		int32 Height = 900);
+
 	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Editor")
 	static bool ConfigureMaterialComment(
 		UMaterialExpressionComment* Comment,
@@ -104,4 +116,30 @@ public:
 		UUIForgeThemeDataAsset* Theme,
 		FVector2D BaseOrigin = FVector2D::ZeroVector,
 		bool bBakeOffsetToSlot = true);
+
+	/**
+	 * Resets a mutable /Game/ WidgetBlueprint's WidgetTree to a fresh UCanvasPanel named RootCanvas.
+	 * Rejects /UIForgeStudio/ plugin assets.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Editor")
+	static bool ResetWidgetBlueprintCanvas(UWidgetBlueprint* WidgetBP);
+
+	/**
+	 * Adds a single widget (image, border/panel, button, text, bar/progressbar, slider, checkbox, textinput/editabletextbox)
+	 * directly to a mutable /Game/ WidgetBlueprint's RootCanvas with TopLeft anchor and explicit layout/defaults.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Editor")
+	static UWidget* AddCanvasWidgetToBlueprint(
+		UWidgetBlueprint* WidgetBP,
+		FName WidgetName,
+		const FString& Kind,
+		FVector2D Position,
+		FVector2D Size,
+		int32 ZOrder = 0,
+		FLinearColor Color = FLinearColor::White,
+		const FString& TextValue = TEXT(""),
+		int32 FontSize = 18,
+		float NumericValue = 0.0f,
+		bool bFlag = false,
+		float CornerRadius = 0.0f);
 };

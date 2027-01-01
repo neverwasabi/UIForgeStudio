@@ -15,6 +15,7 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "UIForgeController.generated.h"
 
+class UAudioComponent;
 class UImage;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
@@ -25,6 +26,8 @@ class UUIForgeThemeDataAsset;
 class UUserWidget;
 class UWidget;
 class UWorld;
+
+DECLARE_DELEGATE_ThreeParams(FUIForgeEditorPreviewSoundDelegate, USoundBase*, float /*Volume*/, float /*Pitch*/);
 
 /**
  * Runtime controller binding a UUserWidget's named controls to a UUIForgeThemeDataAsset.
@@ -86,6 +89,23 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio")
 	void Unbind();
+
+	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Audio")
+	void PlayScreenOpenSound() const;
+
+	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Audio")
+	void PlayScreenCloseSound() const;
+
+	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Audio")
+	void StartScreenMusic();
+
+	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Audio")
+	void StopScreenMusic(bool bImmediate = false);
+
+	/** Editor-only hook registered by UIForgeStudioEditor so live TEST mode clicks audition audio without UnrealEd in Runtime. */
+	static void SetEditorPreviewSoundHandler(FUIForgeEditorPreviewSoundDelegate InHandler);
+	static void ClearEditorPreviewSoundHandler();
+	void SetAllowEditorAudioPreview(bool bAllow) { bAllowEditorAudioPreview = bAllow; }
 
 	UFUNCTION(BlueprintPure, Category = "UI Forge Studio")
 	UUIForgeThemeDataAsset* GetActiveTheme() const { return ActiveTheme; }
@@ -176,6 +196,9 @@ private:
 	void SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry, const FUIForgeElementStyle& Style);
 	void RemoveElementFXLayers(FName ElementName);
 	void EmptyAllFXLayers();
+	void SyncSliderLiveState(FUIForgeRegisteredWidget& Entry, const FUIForgeElementStyle& Style, bool bForceUpdate);
+	void RemoveSliderFillImage(FName ElementName);
+	void EmptyAllSliderFillImages();
 	void SyncElementClipping(FUIForgeRegisteredWidget& Entry, const FUIForgeElementStyle& Style, const FVector2D& SafeOffset);
 	void AcquireParentUnclip(FUIForgeRegisteredWidget& Entry, UWidget* ParentWidget, TArray<TWeakObjectPtr<UWidget>>& DesiredParents);
 	void RestoreElementClipping(FUIForgeRegisteredWidget& Entry);
@@ -190,7 +213,7 @@ private:
 	UMaterialInterface* ResolveFallbackMaterial(const UWidget* VisualWidget) const;
 	void HandleThemeChanged(UUIForgeThemeDataAsset* ChangedTheme);
 	void DiscoverNamedWidgets();
-	void PlayElementSound(USoundBase* Sound) const;
+	void PlayElementSound(USoundBase* Sound, bool bApplyJitter = true) const;
 
 private:
 	UPROPERTY(Transient)
@@ -207,6 +230,23 @@ private:
 
 	UPROPERTY(Transient)
 	TMap<FName, TObjectPtr<UImage>> ActiveFXLayerImages;
+
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UImage>> ActiveSliderFillImages;
+
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UImage>> ActiveSliderTrackImages;
+
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UImage>> ActiveSliderThumbImages;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> ActiveScreenMusicComponent = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USoundBase> ActiveScreenMusicAsset = nullptr;
+
+	bool bAllowEditorAudioPreview = false;
 
 	UPROPERTY(Transient)
 	TMap<FName, TObjectPtr<UMaterialInstanceDynamic>> ActiveFXLayerMIDs;

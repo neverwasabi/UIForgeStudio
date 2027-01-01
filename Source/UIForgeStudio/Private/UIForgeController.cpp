@@ -3,6 +3,7 @@
 #include "UIForgeController.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
+#include "Components/AudioComponent.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
 #include "Components/CanvasPanel.h"
@@ -26,6 +27,7 @@
 #include "Components/TextWidgetTypes.h"
 #include "Components/VerticalBox.h"
 #include "Components/Widget.h"
+#include "Engine/Font.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "HAL/PlatformTime.h"
@@ -33,6 +35,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Runtime/Launch/Resources/Version.h"
 #include "Sound/SoundBase.h"
 #include "UIForgeStudioModule.h"
 #include "UIForgeThemeDataAsset.h"
@@ -41,6 +44,56 @@
 
 namespace UIForgeControllerPrivate
 {
+	static FUIForgeEditorPreviewSoundDelegate GEditorPreviewSoundHandler;
+
+	inline USoundBase* ResolveElementSound(USoundBase* PerElement, USoundBase* ThemeDefault)
+	{
+		return IsValid(PerElement) ? PerElement : ThemeDefault;
+	}
+
+	inline void ComputeSliderTravelBounds(
+		const FUIForgeElementStyle& Style,
+		float SlotWidth,
+		float TrackHeight,
+		float ThumbWidth,
+		float& OutStart,
+		float& OutEnd)
+	{
+		const float SafeW = FMath::Max(8.0f, FMath::IsFinite(SlotWidth) ? SlotWidth : 240.0f);
+		const float SafeThumbW = FMath::Max(0.0f, FMath::IsFinite(ThumbWidth) ? ThumbWidth : 24.0f);
+		float AutoCap = FMath::Clamp(TrackHeight * 0.65f, 4.0f, 18.0f);
+		if (Style.bUse9Slice && Style.bUsePixelSliceMargin && IsValid(Style.IdleSprite))
+		{
+			constexpr float MaxBorderFraction = 0.60f;
+			const float SumX = FMath::Max(0.0f, Style.SliceMarginPx.Left) + FMath::Max(0.0f, Style.SliceMarginPx.Right);
+			const float SumY = FMath::Max(0.0f, Style.SliceMarginPx.Top) + FMath::Max(0.0f, Style.SliceMarginPx.Bottom);
+			float FitScale = 1.0f;
+			if (SumX > KINDA_SMALL_NUMBER && SumX > SafeW * MaxBorderFraction)
+			{
+				FitScale = FMath::Min(FitScale, (SafeW * MaxBorderFraction) / SumX);
+			}
+			if (SumY > KINDA_SMALL_NUMBER && SumY > TrackHeight * MaxBorderFraction)
+			{
+				FitScale = FMath::Min(FitScale, (TrackHeight * MaxBorderFraction) / SumY);
+			}
+			FitScale = FMath::Clamp(FitScale, 0.05f, 1.0f);
+			AutoCap = FMath::Clamp(Style.SliceMarginPx.Left * FitScale * 0.55f, 4.0f, SafeW * 0.25f);
+		}
+		const float AutoStop = FMath::Max(SafeThumbW * 0.5f, AutoCap);
+		OutStart = (Style.SliderTravelStart >= 0.0f && FMath::IsFinite(Style.SliderTravelStart))
+			? FMath::Clamp(Style.SliderTravelStart, 0.0f, SafeW * 0.45f)
+			: FMath::Clamp(AutoStop, 0.0f, SafeW * 0.45f);
+		OutEnd = (Style.SliderTravelEnd >= 0.0f && FMath::IsFinite(Style.SliderTravelEnd))
+			? FMath::Clamp(Style.SliderTravelEnd, 0.0f, SafeW * 0.45f)
+			: OutStart;
+		const float MaxTotal = FMath::Max(0.0f, SafeW - 4.0f);
+		if (OutStart + OutEnd > MaxTotal)
+		{
+			const float Scale = MaxTotal / FMath::Max(1.0f, OutStart + OutEnd);
+			OutStart *= Scale;
+			OutEnd *= Scale;
+		}
+	}
 	void ResolveAnchorPreset(EUIForgeAnchorPreset Preset, FAnchors& OutAnchors, FVector2D& OutAlignment)
 	{
 		switch (Preset)
@@ -273,6 +326,140 @@ namespace UIForgeControllerPrivate
 		return FVector2D(
 			FMath::IsFinite(RawPadding.X) ? FMath::Clamp(RawPadding.X, -256.0f, 512.0f) : 24.0f,
 			FMath::IsFinite(RawPadding.Y) ? FMath::Clamp(RawPadding.Y, -256.0f, 512.0f) : 24.0f);
+	}
+
+	inline const FEditableTextBoxStyle& GetEditableTextBoxStyleCompat(const UEditableTextBox* TextBox)
+	{
+#if (ENGINE_MAJOR_VERSION > 5) || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 9)
+		return TextBox->GetWidgetStyle();
+#else
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return TextBox->WidgetStyle;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
+	}
+
+	inline void SetEditableTextBoxStyleCompat(UEditableTextBox* TextBox, const FEditableTextBoxStyle& InStyle)
+	{
+#if (ENGINE_MAJOR_VERSION > 5) || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 9)
+		TextBox->SetWidgetStyle(InStyle);
+#else
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		TextBox->WidgetStyle = InStyle;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		TextBox->SynchronizeProperties();
+#endif
+	}
+
+	inline FVector2D GetTrueTextureSize(const UTexture2D* Tex)
+	{
+		if (!IsValid(Tex))
+		{
+			return FVector2D(1.0f, 1.0f);
+		}
+		// During UE async texture compilation, GetSizeX/Y can return a 32x32 placeholder mip.
+		// Prefer GetImportedSize() whenever valid so 9-slice pixel insets never clamp to 0.49.
+		const FIntPoint Imp = Tex->GetImportedSize();
+		if (Imp.X > 0 && Imp.Y > 0)
+		{
+			return FVector2D(static_cast<float>(Imp.X), static_cast<float>(Imp.Y));
+		}
+		return FVector2D(
+			FMath::Max(1.0f, static_cast<float>(Tex->GetSizeX())),
+			FMath::Max(1.0f, static_cast<float>(Tex->GetSizeY())));
+	}
+
+	inline FLinearColor ScaleRgbKeepAlpha(const FLinearColor& Base, float Mult)
+	{
+		return FLinearColor(
+			FMath::Clamp(Base.R * Mult, 0.0f, 10.0f),
+			FMath::Clamp(Base.G * Mult, 0.0f, 10.0f),
+			FMath::Clamp(Base.B * Mult, 0.0f, 10.0f),
+			FMath::Clamp(Base.A, 0.0f, 1.0f));
+	}
+
+	inline FVector2D ComputeNineSliceImageSize(
+		const FVector2D& TrueSz,
+		const FVector2D& TargetSz,
+		const FUIForgeElementStyle& Style)
+	{
+		if (TargetSz.X <= KINDA_SMALL_NUMBER || TargetSz.Y <= KINDA_SMALL_NUMBER)
+		{
+			return TrueSz;
+		}
+		if (Style.bUsePixelSliceMargin)
+		{
+			// Preserve exact pixel border thickness when it fits; reserve >=40% clean flat interior so high-res
+			// corner caps (e.g. 1024px riveted inputs or tapered pills) never squeeze/overlap on compact heights.
+			constexpr float MaxBorderFraction = 0.60f;
+			const float SumX = FMath::Max(0.0f, Style.SliceMarginPx.Left) + FMath::Max(0.0f, Style.SliceMarginPx.Right);
+			const float SumY = FMath::Max(0.0f, Style.SliceMarginPx.Top) + FMath::Max(0.0f, Style.SliceMarginPx.Bottom);
+			float FitScale = 1.0f;
+			if (SumX > KINDA_SMALL_NUMBER && SumX > TargetSz.X * MaxBorderFraction)
+			{
+				FitScale = FMath::Min(FitScale, (TargetSz.X * MaxBorderFraction) / SumX);
+			}
+			if (SumY > KINDA_SMALL_NUMBER && SumY > TargetSz.Y * MaxBorderFraction)
+			{
+				FitScale = FMath::Min(FitScale, (TargetSz.Y * MaxBorderFraction) / SumY);
+			}
+			FitScale = FMath::Clamp(FitScale, 0.05f, 1.0f);
+			return TrueSz * FitScale;
+		}
+		// Normalized UV 9-slice: uniformly scale ImageSize so Slate Box corner caps never stretch on compact widgets.
+		const float UniformScale = FMath::Clamp(FMath::Min(TargetSz.X / FMath::Max(1.0f, TrueSz.X), TargetSz.Y / FMath::Max(1.0f, TrueSz.Y)), 0.05f, 1.0f);
+		return TrueSz * UniformScale;
+	}
+
+	FSlateBrush BuildInputSpriteBrush(
+		UTexture2D* SpriteTex,
+		const FUIForgeElementStyle& Style,
+		const FMargin& EffectiveMargin,
+		bool bAllowNineSlice,
+		const FVector2D& DesiredSize,
+		const FLinearColor& TintColor)
+	{
+		FSlateBrush Brush;
+		if (!IsValid(SpriteTex))
+		{
+			return Brush;
+		}
+		Brush.SetResourceObject(SpriteTex);
+		const FVector2D TrueSz = GetTrueTextureSize(SpriteTex);
+		const float TexW = TrueSz.X;
+		const float TexH = TrueSz.Y;
+		if (bAllowNineSlice && Style.bUse9Slice && Style.bUsePixelSliceMargin)
+		{
+			UUIForgeController::ApplyNineSlicePixels(
+				Brush,
+				SpriteTex,
+				Style.SliceMarginPx.Left,
+				Style.SliceMarginPx.Top,
+				Style.SliceMarginPx.Right,
+				Style.SliceMarginPx.Bottom);
+		}
+		else if (bAllowNineSlice && Style.bUse9Slice)
+		{
+			Brush.DrawAs = ESlateBrushDrawType::Box;
+			Brush.Margin = EffectiveMargin;
+		}
+		else
+		{
+			Brush.DrawAs = ESlateBrushDrawType::Image;
+			Brush.Margin = FMargin(0.0f);
+		}
+		if (bAllowNineSlice && Style.bUse9Slice && DesiredSize.X > KINDA_SMALL_NUMBER && DesiredSize.Y > KINDA_SMALL_NUMBER)
+		{
+			Brush.SetImageSize(ComputeNineSliceImageSize(TrueSz, DesiredSize, Style));
+		}
+		else
+		{
+			Brush.SetImageSize(FVector2D(
+				DesiredSize.X > KINDA_SMALL_NUMBER ? DesiredSize.X : TexW,
+				DesiredSize.Y > KINDA_SMALL_NUMBER ? DesiredSize.Y : TexH));
+		}
+		Brush.TintColor = FSlateColor(TintColor);
+		return Brush;
 	}
 
 	bool IsInteractiveWidget(const UWidget* Widget)
@@ -837,6 +1024,12 @@ void UUIForgeController::InitializeAndBindWidget(UUserWidget* TargetWidget, UUIF
 	}
 
 	RefreshAllElements();
+
+	if (UWorld* World = GetTickableGameObjectWorld(); IsValid(World) && World->IsGameWorld() && !World->bIsTearingDown)
+	{
+		PlayScreenOpenSound();
+		StartScreenMusic();
+	}
 }
 
 UWidget* UUIForgeController::ResolveTransformTarget(UWidget* ChildWidget, USizeBox*& OutSizeBox)
@@ -859,10 +1052,23 @@ UWidget* UUIForgeController::ResolveTransformTarget(UWidget* ChildWidget, USizeB
 	}
 
 	// 2. Otherwise walk enclosing USizeBox or Canvas-slotted UOverlay wrapper.
+	// Only promote the PRIMARY non-text visual child so sibling UTextBlock labels
+	// (e.g. Label_<Name> / BottomLabel_<Name>) never share or fight over the parent's SizeBox/Overlay.
 	UWidget* DirectParent = ChildWidget->GetParent();
 	USizeBox* ParentSB = Cast<USizeBox>(DirectParent);
 	UOverlay* ParentOverlay = Cast<UOverlay>(DirectParent);
-	if (!IsValid(ParentSB) && IsValid(ParentOverlay))
+	const bool bIsTextChild = ChildWidget->IsA<UTextBlock>();
+	const bool bIsPrimaryOverlayChild = IsValid(ParentOverlay)
+		&& !bIsTextChild
+		&& (ParentOverlay->GetChildrenCount() == 1
+			|| ParentOverlay->GetChildIndex(ChildWidget) == 0
+			|| ParentOverlay->GetName().Equals(TEXT("Overlay_") + ChildWidget->GetName(), ESearchCase::IgnoreCase));
+
+	if (IsValid(ParentOverlay) && !bIsPrimaryOverlayChild)
+	{
+		return ChildWidget;
+	}
+	if (!IsValid(ParentSB) && bIsPrimaryOverlayChild)
 	{
 		ParentSB = Cast<USizeBox>(ParentOverlay->GetParent());
 	}
@@ -872,7 +1078,7 @@ UWidget* UUIForgeController::ResolveTransformTarget(UWidget* ChildWidget, USizeB
 	{
 		return ParentSB;
 	}
-	if (IsValid(ParentOverlay) && Cast<UCanvasPanelSlot>(ParentOverlay->Slot))
+	if (bIsPrimaryOverlayChild && Cast<UCanvasPanelSlot>(ParentOverlay->Slot))
 	{
 		return ParentOverlay;
 	}
@@ -894,12 +1100,15 @@ void UUIForgeController::DiscoverNamedWidgets()
 			return;
 		}
 
-		// Auto-discover leaf visual controls only; skip structural/sizing wrappers cleanly.
+		// Auto-discover leaf visual & interactive controls only; skip structural/sizing wrappers cleanly.
 		const bool bIsLeafVisual = ChildWidget->IsA<UButton>()
 			|| ChildWidget->IsA<UBorder>()
 			|| ChildWidget->IsA<UImage>()
 			|| ChildWidget->IsA<UProgressBar>()
-			|| ChildWidget->IsA<UTextBlock>();
+			|| ChildWidget->IsA<UTextBlock>()
+			|| ChildWidget->IsA<UCheckBox>()
+			|| ChildWidget->IsA<USlider>()
+			|| ChildWidget->IsA<UEditableTextBox>();
 		if (!bIsLeafVisual)
 		{
 			return;
@@ -912,7 +1121,7 @@ void UUIForgeController::DiscoverNamedWidgets()
 		}
 
 		const FString NameStr = ElemName.ToString();
-		if (NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")))
+		if (NameStr.StartsWith(TEXT("Size_")) || NameStr.StartsWith(TEXT("LabelSize_")) || NameStr.StartsWith(TEXT("UIF_FXOverlay_")) || NameStr.StartsWith(TEXT("UIF_SliderFill_")))
 		{
 			return;
 		}
@@ -948,6 +1157,7 @@ void UUIForgeController::SwapTheme(UUIForgeThemeDataAsset* NewTheme)
 	{
 		EmptyAllMIDs();
 		EmptyAllFXLayers();
+		EmptyAllSliderFillImages();
 		RefreshAllElements();
 		return;
 	}
@@ -960,6 +1170,7 @@ void UUIForgeController::SwapTheme(UUIForgeThemeDataAsset* NewTheme)
 
 	EmptyAllMIDs();
 	EmptyAllFXLayers();
+	EmptyAllSliderFillImages();
 
 	// Prune stale weak widget references so long-lived controllers never accumulate dead entries across theme swaps.
 	for (auto It = RegisteredElements.CreateIterator(); It; ++It)
@@ -979,6 +1190,15 @@ void UUIForgeController::SwapTheme(UUIForgeThemeDataAsset* NewTheme)
 	}
 
 	RefreshAllElements();
+
+	if (UWorld* World = GetTickableGameObjectWorld(); IsValid(World) && World->IsGameWorld() && !World->bIsTearingDown)
+	{
+		USoundBase* DesiredMusic = IsValid(ActiveTheme) ? ActiveTheme->ScreenMusic.Get() : nullptr;
+		if (DesiredMusic != ActiveScreenMusicAsset)
+		{
+			StartScreenMusic();
+		}
+	}
 }
 
 bool UUIForgeController::SwapThemeByName(const TMap<FName, UUIForgeThemeDataAsset*>& VariantThemes)
@@ -1007,6 +1227,21 @@ void UUIForgeController::RefreshAllElements()
 	{
 		RefreshElement(Pair.Key);
 	}
+
+	// Second pass for USlider live fill + linked % readout so LinkedValueTextElement always wins even if refreshed earlier.
+	if (IsValid(ActiveTheme))
+	{
+		for (TPair<FName, FUIForgeRegisteredWidget>& Pair : RegisteredElements)
+		{
+			if (Pair.Value.VisualWidget.IsValid() && Pair.Value.VisualWidget->IsA<USlider>())
+			{
+				if (const FUIForgeElementStyle* Style = ActiveTheme->FindElementStyle(Pair.Key))
+				{
+					SyncSliderLiveState(Pair.Value, *Style, true);
+				}
+			}
+		}
+	}
 }
 
 void UUIForgeController::RefreshElement(FName ElementName)
@@ -1016,6 +1251,7 @@ void UUIForgeController::RefreshElement(FName ElementName)
 	{
 		RemoveElementMIDs(ElementName);
 		RemoveElementFXLayers(ElementName);
+		RemoveSliderFillImage(ElementName);
 		return;
 	}
 
@@ -1025,6 +1261,7 @@ void UUIForgeController::RefreshElement(FName ElementName)
 	{
 		RemoveElementMIDs(ElementName);
 		RemoveElementFXLayers(ElementName);
+		RemoveSliderFillImage(ElementName);
 		RestoreBaseState(*Entry);
 		return;
 	}
@@ -1037,6 +1274,7 @@ void UUIForgeController::RefreshElement(FName ElementName)
 	{
 		RemoveElementMIDs(ElementName);
 		RemoveElementFXLayers(ElementName);
+		RemoveSliderFillImage(ElementName);
 		RestoreBaseState(*Entry);
 	}
 }
@@ -1318,6 +1556,8 @@ void UUIForgeController::Unbind()
 	RegisteredElements.Empty();
 	EmptyAllMIDs();
 	EmptyAllFXLayers();
+	EmptyAllSliderFillImages();
+	StopScreenMusic(false);
 	ActiveTheme = nullptr;
 	BoundWidget.Reset();
 	bRootNeedsHiddenReset = false;
@@ -1334,7 +1574,9 @@ void UUIForgeController::BeginDestroy()
 		ThemeChangedHandle.Reset();
 	}
 
+	StopScreenMusic(true);
 	EmptyAllFXLayers();
+	EmptyAllSliderFillImages();
 	SharedParentClipRefCounts.Empty();
 
 	Super::BeginDestroy();
@@ -1425,6 +1667,29 @@ void UUIForgeController::ResetElementJuiceAndMID(FName ElementName, FUIForgeRegi
 			}
 		}
 	}
+
+	if (TObjectPtr<UImage>* FoundFill = ActiveSliderFillImages.Find(ElementName))
+	{
+		if (IsValid(*FoundFill))
+		{
+			(*FoundFill)->SetVisibility(ESlateVisibility::Collapsed);
+		}
+	}
+	if (TObjectPtr<UImage>* FoundTrack = ActiveSliderTrackImages.Find(ElementName))
+	{
+		if (IsValid(*FoundTrack))
+		{
+			(*FoundTrack)->SetVisibility(ESlateVisibility::Collapsed);
+		}
+	}
+	if (TObjectPtr<UImage>* FoundThumb = ActiveSliderThumbImages.Find(ElementName))
+	{
+		if (IsValid(*FoundThumb))
+		{
+			(*FoundThumb)->SetVisibility(ESlateVisibility::Collapsed);
+		}
+	}
+	Entry.bHasSliderLiveCache = false;
 
 	if (UWidget* TransformWidget = Entry.TransformWidget.Get())
 	{
@@ -1537,6 +1802,16 @@ void UUIForgeController::Tick(float DeltaTime)
 
 	bRootNeedsHiddenReset = true;
 
+	// Keep looping background screen music alive even if bLooping wasn't ticked on the SoundWave asset.
+	if (IsValid(ActiveScreenMusicComponent) && IsValid(ActiveTheme) && ActiveTheme->bEnableUIAudio && ActiveTheme->bLoopScreenMusic
+		&& !ActiveScreenMusicComponent->IsPlaying())
+	{
+		if (UWorld* MusicWorld = GetTickableGameObjectWorld(); IsValid(MusicWorld) && MusicWorld->IsGameWorld() && !MusicWorld->bIsTearingDown)
+		{
+			ActiveScreenMusicComponent->Play();
+		}
+	}
+
 	const float SafeDelta = FMath::IsFinite(DeltaTime) ? DeltaTime : 0.0f;
 	const float ClampedDelta = FMath::Clamp(SafeDelta, 0.0f, 0.05f);
 	const bool bJuiceEnabled = ActiveTheme->bEnableHoverPressJuice;
@@ -1567,6 +1842,12 @@ void UUIForgeController::Tick(float DeltaTime)
 		if (!Style)
 		{
 			continue;
+		}
+
+		// Live dynamic USlider active fill bar + linked % readout (diff-checked on normalized value; zero idle spam).
+		if (Entry.VisualWidget.IsValid() && Entry.VisualWidget->IsA<USlider>())
+		{
+			SyncSliderLiveState(Entry, *Style, false);
 		}
 
 		const bool bEffectivelyLocked = Entry.bHasManualStateOverride
@@ -1635,7 +1916,7 @@ void UUIForgeController::Tick(float DeltaTime)
 				// Audio hooks & mobile double-tap guard (triggered only on clean edge transitions).
 				if (bHovered && !Entry.bWasButtonHovered && !bEffectivelyLocked)
 				{
-					PlayElementSound(Style->HoveredSound);
+					PlayElementSound(UIForgeControllerPrivate::ResolveElementSound(Style->HoveredSound, ActiveTheme->DefaultHoverSound));
 				}
 				if (bPressed && !Entry.bWasButtonPressed)
 				{
@@ -1648,7 +1929,9 @@ void UUIForgeController::Tick(float DeltaTime)
 					if (!bBlockedByGuard)
 					{
 						Entry.LastPressTimeSec = NowSec;
-						PlayElementSound(bEffectivelyLocked ? Style->LockedClickSound : Style->PressedSound);
+						PlayElementSound(bEffectivelyLocked
+							? UIForgeControllerPrivate::ResolveElementSound(Style->LockedClickSound, ActiveTheme->DefaultLockedSound)
+							: UIForgeControllerPrivate::ResolveElementSound(Style->PressedSound, ActiveTheme->DefaultClickSound));
 					}
 				}
 				else if (!bPressed)
@@ -1658,11 +1941,89 @@ void UUIForgeController::Tick(float DeltaTime)
 				Entry.bWasButtonHovered = bHovered;
 				Entry.bWasButtonPressed = bPressed;
 			}
+			else if (const UCheckBox* CheckBox = Cast<UCheckBox>(Entry.VisualWidget.Get()))
+			{
+				Entry.bSuppressCurrentPress = false;
+				Entry.bWasButtonHovered = false;
+				Entry.bWasButtonPressed = false;
+				const bool bCbHov = CheckBox->IsHovered();
+				if (bCbHov && !Entry.bWasControlHovered && !bEffectivelyLocked)
+				{
+					PlayElementSound(UIForgeControllerPrivate::ResolveElementSound(Style->HoveredSound, ActiveTheme->DefaultHoverSound));
+				}
+				Entry.bWasControlHovered = bCbHov;
+
+				const bool bChecked = CheckBox->IsChecked();
+				if (!Entry.bHasCheckBoxAudioInit)
+				{
+					Entry.bWasCheckBoxChecked = bChecked;
+					Entry.bHasCheckBoxAudioInit = true;
+				}
+				else if (bChecked != Entry.bWasCheckBoxChecked)
+				{
+					Entry.bWasCheckBoxChecked = bChecked;
+					PlayElementSound(bEffectivelyLocked
+						? UIForgeControllerPrivate::ResolveElementSound(Style->LockedClickSound, ActiveTheme->DefaultLockedSound)
+						: UIForgeControllerPrivate::ResolveElementSound(Style->PressedSound, ActiveTheme->DefaultToggleSound));
+				}
+			}
+			else if (const USlider* SliderCtrl = Cast<USlider>(Entry.VisualWidget.Get()))
+			{
+				Entry.bSuppressCurrentPress = false;
+				Entry.bWasButtonHovered = false;
+				Entry.bWasButtonPressed = false;
+				const bool bSldHov = SliderCtrl->IsHovered();
+				if (bSldHov && !Entry.bWasControlHovered && !bEffectivelyLocked)
+				{
+					PlayElementSound(UIForgeControllerPrivate::ResolveElementSound(Style->HoveredSound, ActiveTheme->DefaultHoverSound));
+				}
+				Entry.bWasControlHovered = bSldHov;
+
+				const float CurNorm = FMath::Clamp(SliderCtrl->GetNormalizedValue(), 0.0f, 1.0f);
+				if (Entry.LastSliderAudioNorm < 0.0f)
+				{
+					Entry.LastSliderAudioNorm = CurNorm;
+				}
+				else if (FMath::Abs(CurNorm - Entry.LastSliderAudioNorm) >= 0.045f)
+				{
+					const double NowSec = FPlatformTime::Seconds();
+					if (NowSec - Entry.LastSliderAudioTimeSec >= 0.045)
+					{
+						Entry.LastSliderAudioNorm = CurNorm;
+						Entry.LastSliderAudioTimeSec = NowSec;
+						if (!bEffectivelyLocked)
+						{
+							PlayElementSound(UIForgeControllerPrivate::ResolveElementSound(Style->PressedSound, ActiveTheme->DefaultSliderTickSound));
+						}
+					}
+				}
+			}
+			else if (const UEditableTextBox* TextCtrl = Cast<UEditableTextBox>(Entry.VisualWidget.Get()))
+			{
+				Entry.bSuppressCurrentPress = false;
+				Entry.bWasButtonHovered = false;
+				Entry.bWasButtonPressed = false;
+				const bool bTxtHov = TextCtrl->IsHovered();
+				if (bTxtHov && !Entry.bWasControlHovered && !bEffectivelyLocked)
+				{
+					PlayElementSound(UIForgeControllerPrivate::ResolveElementSound(Style->HoveredSound, ActiveTheme->DefaultHoverSound));
+				}
+				Entry.bWasControlHovered = bTxtHov;
+
+				const bool bHasFoc = TextCtrl->HasKeyboardFocus();
+				if (bHasFoc && !Entry.bWasTextBoxFocused && !bEffectivelyLocked)
+				{
+					PlayElementSound(UIForgeControllerPrivate::ResolveElementSound(Style->PressedSound, ActiveTheme->DefaultClickSound));
+				}
+				Entry.bWasTextBoxFocused = bHasFoc;
+			}
 			else
 			{
 				Entry.bSuppressCurrentPress = false;
 				Entry.bWasButtonHovered = false;
 				Entry.bWasButtonPressed = false;
+				Entry.bWasControlHovered = false;
+				Entry.bWasTextBoxFocused = false;
 			}
 
 			// Optional focus ring highlight (decoupled from HoverTarget and TargetScale).
@@ -2449,11 +2810,33 @@ void UUIForgeController::CaptureBaseState(FUIForgeRegisteredWidget& Entry)
 		Entry.BaseTint = ProgressBar->GetFillColorAndOpacity();
 		Entry.CurrentFillPercent = ProgressBar->GetPercent();
 	}
+	else if (const UCheckBox* CheckBox = Cast<UCheckBox>(VisualWidget))
+	{
+		Entry.BaseCheckBoxStyle = CheckBox->GetWidgetStyle();
+		Entry.bHasBaseCheckBoxState = true;
+	}
+	else if (const USlider* Slider = Cast<USlider>(VisualWidget))
+	{
+		Entry.BaseSliderStyle = Slider->GetWidgetStyle();
+		Entry.BaseSliderBarColor = Slider->GetSliderBarColor();
+		Entry.BaseSliderHandleColor = Slider->GetSliderHandleColor();
+		Entry.bHasBaseSliderState = true;
+	}
+	else if (const UEditableTextBox* TextBox = Cast<UEditableTextBox>(VisualWidget))
+	{
+		Entry.BaseEditableTextBoxStyle = UIForgeControllerPrivate::GetEditableTextBoxStyleCompat(TextBox);
+		Entry.BaseEditableText = TextBox->GetText();
+		Entry.BaseJustification = TextBox->GetJustification();
+		Entry.bHasBaseEditableTextState = true;
+		Entry.bEditableTextWasOverridden = false;
+	}
 	else if (const UTextBlock* TextBlock = Cast<UTextBlock>(VisualWidget))
 	{
 		Entry.BaseText = TextBlock->GetText();
 		Entry.BaseTextColor = TextBlock->GetColorAndOpacity();
 		Entry.BaseFontInfo = TextBlock->GetFont();
+		Entry.BaseShadowOffset = TextBlock->GetShadowOffset();
+		Entry.BaseShadowColor = TextBlock->GetShadowColorAndOpacity();
 		if (const FByteProperty* JustProp = FindFProperty<FByteProperty>(UTextLayoutWidget::StaticClass(), TEXT("Justification")))
 		{
 			Entry.BaseJustification = static_cast<ETextJustify::Type>(JustProp->GetPropertyValue_InContainer(TextBlock));
@@ -2586,6 +2969,35 @@ void UUIForgeController::RestoreBaseState(FUIForgeRegisteredWidget& Entry)
 		ProgressBar->SetFillColorAndOpacity(Entry.BaseTint);
 		UIForgeControllerPrivate::RestoreProgressBarTrackAndPercent(ProgressBar, Entry);
 	}
+	else if (UCheckBox* CheckBox = Cast<UCheckBox>(VisualWidget))
+	{
+		if (Entry.bHasBaseCheckBoxState)
+		{
+			CheckBox->SetWidgetStyle(Entry.BaseCheckBoxStyle);
+		}
+	}
+	else if (USlider* Slider = Cast<USlider>(VisualWidget))
+	{
+		RemoveSliderFillImage(Entry.ElementName);
+		Entry.LastSliderNormalizedValue = -1.0f;
+		Entry.bHasSliderLiveCache = false;
+		if (Entry.bHasBaseSliderState)
+		{
+			Slider->SetWidgetStyle(Entry.BaseSliderStyle);
+			Slider->SetSliderBarColor(Entry.BaseSliderBarColor);
+			Slider->SetSliderHandleColor(Entry.BaseSliderHandleColor);
+		}
+	}
+	else if (UEditableTextBox* TextBox = Cast<UEditableTextBox>(VisualWidget))
+	{
+		if (Entry.bHasBaseEditableTextState)
+		{
+			UIForgeControllerPrivate::SetEditableTextBoxStyleCompat(TextBox, Entry.BaseEditableTextBoxStyle);
+			TextBox->SetText(Entry.BaseEditableText);
+			TextBox->SetJustification(Entry.BaseJustification);
+			Entry.bEditableTextWasOverridden = false;
+		}
+	}
 	else if (UTextBlock* TextBlock = Cast<UTextBlock>(VisualWidget))
 	{
 		if (Entry.bHasBaseTextState)
@@ -2593,6 +3005,8 @@ void UUIForgeController::RestoreBaseState(FUIForgeRegisteredWidget& Entry)
 			TextBlock->SetText(Entry.BaseText);
 			TextBlock->SetColorAndOpacity(Entry.BaseTextColor);
 			TextBlock->SetFont(Entry.BaseFontInfo);
+			TextBlock->SetShadowOffset(Entry.BaseShadowOffset);
+			TextBlock->SetShadowColorAndOpacity(Entry.BaseShadowColor);
 			TextBlock->SetJustification(Entry.BaseJustification);
 			TextBlock->SetAutoWrapText(Entry.bBaseAutoWrapText);
 		}
@@ -2697,7 +3111,11 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 					TargetAnchors.Minimum.X = MidX;
 					TargetAnchors.Maximum.X = MidX;
 					TargetAlign.X = 0.5f;
-					FinalOffsets.Left = 0.0f;
+					FinalOffsets.Left = 0.5f * (Entry.BaseCanvasOffsets.Left - Entry.BaseCanvasOffsets.Right);
+					FinalOffsets.Right = SafeSizeOverride.X;
+				}
+				else if (SafeSizeOverride.X > KINDA_SMALL_NUMBER)
+				{
 					FinalOffsets.Right = SafeSizeOverride.X;
 				}
 				if (SafeSizeOverride.Y > KINDA_SMALL_NUMBER && !FMath::IsNearlyEqual(TargetAnchors.Minimum.Y, TargetAnchors.Maximum.Y))
@@ -2706,7 +3124,11 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 					TargetAnchors.Minimum.Y = MidY;
 					TargetAnchors.Maximum.Y = MidY;
 					TargetAlign.Y = 0.5f;
-					FinalOffsets.Top = 0.0f;
+					FinalOffsets.Top = 0.5f * (Entry.BaseCanvasOffsets.Top - Entry.BaseCanvasOffsets.Bottom);
+					FinalOffsets.Bottom = SafeSizeOverride.Y;
+				}
+				else if (SafeSizeOverride.Y > KINDA_SMALL_NUMBER)
+				{
 					FinalOffsets.Bottom = SafeSizeOverride.Y;
 				}
 				CanvasSlot->SetAnchors(TargetAnchors);
@@ -2787,6 +3209,39 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 		}
 	}
 
+	// Keep text inside resized UBorder panels wrapped cleanly so shrinking a panel never spills/breaks labels.
+	if (SafeSizeOverride.X > KINDA_SMALL_NUMBER && IsValid(VisualWidget) && VisualWidget->IsA<UBorder>())
+	{
+		auto EnableWrapIfNotForcedOff = [this](UTextBlock* ChildText)
+		{
+			if (!IsValid(ChildText)) { return; }
+			if (IsValid(ActiveTheme))
+			{
+				if (const FUIForgeElementStyle* ChildStyle = ActiveTheme->FindElementStyle(ChildText->GetFName()))
+				{
+					if (ChildStyle->bOverrideAutoWrapText && !ChildStyle->bAutoWrapText)
+					{
+						return;
+					}
+				}
+			}
+			ChildText->SetAutoWrapText(true);
+		};
+
+		if (UBorder* Border = Cast<UBorder>(VisualWidget))
+		{
+			EnableWrapIfNotForcedOff(Cast<UTextBlock>(Border->GetContent()));
+		}
+		if (UOverlay* SiblingOverlay = Cast<UOverlay>(VisualWidget->GetParent()))
+		{
+			const int32 NumKids = SiblingOverlay->GetChildrenCount();
+			for (int32 i = 0; i < NumKids; ++i)
+			{
+				EnableWrapIfNotForcedOff(Cast<UTextBlock>(SiblingOverlay->GetChildAt(i)));
+			}
+		}
+	}
+
 	// Scale, Pivot & Rotation
 	TransformWidget->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
 	const FVector2D SafeScale = UIForgeControllerPrivate::SanitizeScale2D(Style.Scale2D);
@@ -2805,6 +3260,8 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 			Entry.BaseText = TextBlock->GetText();
 			Entry.BaseTextColor = TextBlock->GetColorAndOpacity();
 			Entry.BaseFontInfo = TextBlock->GetFont();
+			Entry.BaseShadowOffset = TextBlock->GetShadowOffset();
+			Entry.BaseShadowColor = TextBlock->GetShadowColorAndOpacity();
 			if (const FByteProperty* JustProp = FindFProperty<FByteProperty>(UTextLayoutWidget::StaticClass(), TEXT("Justification")))
 			{
 				Entry.BaseJustification = static_cast<ETextJustify::Type>(JustProp->GetPropertyValue_InContainer(TextBlock));
@@ -2852,6 +3309,34 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 		{
 			EffectiveFont = TextBlock->GetFont();
 		}
+		if (IsValid(Style.FontObject))
+		{
+			EffectiveFont.FontObject = Style.FontObject.Get();
+			if (!Style.TypefaceName.IsNone())
+			{
+				EffectiveFont.TypefaceFontName = Style.TypefaceName;
+			}
+			else if (Style.FontObject.Get() != Entry.BaseFontInfo.FontObject)
+			{
+				// Avoid broken face fallback when switching from multi-face Roboto Bold to a single-face TTF font.
+				EffectiveFont.TypefaceFontName = NAME_None;
+			}
+		}
+		else if (!Style.TypefaceName.IsNone())
+		{
+			EffectiveFont.TypefaceFontName = Style.TypefaceName;
+		}
+		if (IsValid(Style.FontMaterial))
+		{
+			if (UUIForgeThemeDataAsset::IsValidUIMaterial(Style.FontMaterial.Get()))
+			{
+				EffectiveFont.FontMaterial = Style.FontMaterial.Get();
+			}
+			else
+			{
+				UE_LOG(LogUIForgeStudio, Warning, TEXT("FontMaterial '%s' on element '%s' ignored: must use MD_UI domain."), *Style.FontMaterial->GetName(), *Entry.ElementName.ToString());
+			}
+		}
 		if (Style.bOverrideFontSize)
 		{
 			EffectiveFont.Size = static_cast<float>(FMath::Clamp(Style.FontSize, 6, 140));
@@ -2874,6 +3359,27 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 		}
 		TextBlock->SetFont(EffectiveFont);
 
+		if (Style.bOverrideTextShadow)
+		{
+			const FVector2D SafeShadowOffset(
+				FMath::IsFinite(Style.ShadowOffset.X) ? FMath::Clamp(Style.ShadowOffset.X, -32.0f, 32.0f) : 0.0f,
+				FMath::IsFinite(Style.ShadowOffset.Y) ? FMath::Clamp(Style.ShadowOffset.Y, -32.0f, 32.0f) : 0.0f);
+			TextBlock->SetShadowOffset(SafeShadowOffset);
+			TextBlock->SetShadowColorAndOpacity(SimulateColorblind(UIForgeControllerPrivate::SanitizeLinearColor(Style.ShadowColor), ColorblindMode));
+		}
+		else
+		{
+			TextBlock->SetShadowOffset(Entry.BaseShadowOffset);
+			if (ColorblindMode != EUIForgeColorblindMode::Normal)
+			{
+				TextBlock->SetShadowColorAndOpacity(SimulateColorblind(Entry.BaseShadowColor, ColorblindMode));
+			}
+			else
+			{
+				TextBlock->SetShadowColorAndOpacity(Entry.BaseShadowColor);
+			}
+		}
+
 		if (Style.bOverrideJustification)
 		{
 			TextBlock->SetJustification(Style.TextJustification);
@@ -2883,6 +3389,421 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 			TextBlock->SetJustification(Entry.BaseJustification);
 		}
 
+		SyncFXLayersForElement(Entry, Style);
+		return;
+	}
+
+	// Native interactive controls: UCheckBox, USlider, UEditableTextBox (reuse existing FUIForgeElementStyle fields)
+	if (UCheckBox* CheckBox = Cast<UCheckBox>(VisualWidget))
+	{
+		RemoveElementMIDs(Entry.ElementName);
+		Entry.bLastHadProceduralFX = false;
+		Entry.bLastHadColorTint = false;
+		Entry.bLastHadShaderFX = false;
+
+		if (!Entry.bHasBaseCheckBoxState)
+		{
+			Entry.BaseCheckBoxStyle = CheckBox->GetWidgetStyle();
+			Entry.bHasBaseCheckBoxState = true;
+		}
+
+		const FLinearColor AdjustedTint = UIForgeControllerPrivate::ApplyColorAdjustments(
+			UIForgeControllerPrivate::SanitizeLinearColor(Style.TintColor),
+			Style.HueShift, Style.Saturation, Style.Brightness);
+		const FLinearColor SafeTint = SimulateColorblind(AdjustedTint, ColorblindMode);
+		const FMargin RawMargin = (Style.bUseGlobalSliceMargin && IsValid(ActiveTheme)) ? ActiveTheme->Default9SliceMargin : Style.SliceMargin;
+		const FMargin EffMargin = UIForgeControllerPrivate::SanitizeMargin9Slice(RawMargin);
+
+		FCheckBoxStyle NewStyle = Entry.BaseCheckBoxStyle;
+		FVector2D BoxSize(36.0f, 36.0f);
+		if (SafeSizeOverride.X > KINDA_SMALL_NUMBER || SafeSizeOverride.Y > KINDA_SMALL_NUMBER)
+		{
+			BoxSize.X = SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : SafeSizeOverride.Y;
+			BoxSize.Y = SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : SafeSizeOverride.X;
+		}
+		else if (Entry.BaseSize.X > KINDA_SMALL_NUMBER && Entry.BaseSize.Y > KINDA_SMALL_NUMBER)
+		{
+			const float BaseMin = FMath::Clamp(FMath::Min(Entry.BaseSize.X, Entry.BaseSize.Y), 16.0f, 128.0f);
+			BoxSize = FVector2D(BaseMin, BaseMin);
+		}
+
+		auto ComputeAspectSize = [&BoxSize](UTexture2D* Tex) -> FVector2D
+		{
+			if (!IsValid(Tex)) { return BoxSize; }
+			const FVector2D TS = UIForgeControllerPrivate::GetTrueTextureSize(Tex);
+			if (FMath::IsNearlyEqual(TS.X, TS.Y, 2.0f)) { return BoxSize; }
+			const float Aspect = TS.X / FMath::Max(1.0f, TS.Y);
+			return (Aspect >= 1.0f) ? FVector2D(BoxSize.X, FMath::Max(1.0f, BoxSize.X / Aspect)) : FVector2D(FMath::Max(1.0f, BoxSize.Y * Aspect), BoxSize.Y);
+		};
+
+		if (IsValid(Style.IdleSprite))
+		{
+			const FVector2D Sz = ComputeAspectSize(Style.IdleSprite.Get());
+			NewStyle.SetUncheckedImage(UIForgeControllerPrivate::BuildInputSpriteBrush(Style.IdleSprite.Get(), Style, EffMargin, false, Sz, SafeTint));
+			UTexture2D* UnchHov = IsValid(Style.HoveredSprite) ? Style.HoveredSprite.Get() : Style.IdleSprite.Get();
+			UTexture2D* UnchPrs = IsValid(Style.PressedSprite) ? Style.PressedSprite.Get() : Style.IdleSprite.Get();
+			NewStyle.SetUncheckedHoveredImage(UIForgeControllerPrivate::BuildInputSpriteBrush(
+				UnchHov, Style, EffMargin, false, ComputeAspectSize(UnchHov),
+				IsValid(Style.HoveredSprite) ? SafeTint : UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 1.12f)));
+			NewStyle.SetUncheckedPressedImage(UIForgeControllerPrivate::BuildInputSpriteBrush(
+				UnchPrs, Style, EffMargin, false, ComputeAspectSize(UnchPrs),
+				IsValid(Style.PressedSprite) ? SafeTint : UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 0.78f)));
+		}
+		else
+		{
+			NewStyle.UncheckedImage.TintColor = FSlateColor(SafeTint);
+			NewStyle.UncheckedHoveredImage.TintColor = FSlateColor(UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 1.12f));
+			NewStyle.UncheckedPressedImage.TintColor = FSlateColor(UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 0.78f));
+		}
+
+		if (IsValid(Style.ActiveSprite))
+		{
+			const FVector2D Sz = ComputeAspectSize(Style.ActiveSprite.Get());
+			NewStyle.SetCheckedImage(UIForgeControllerPrivate::BuildInputSpriteBrush(Style.ActiveSprite.Get(), Style, EffMargin, false, Sz, SafeTint));
+			UTexture2D* ChkHov = IsValid(Style.ActiveHoveredSprite) ? Style.ActiveHoveredSprite.Get() : Style.ActiveSprite.Get();
+			UTexture2D* ChkPrs = IsValid(Style.ActivePressedSprite) ? Style.ActivePressedSprite.Get() : Style.ActiveSprite.Get();
+			NewStyle.SetCheckedHoveredImage(UIForgeControllerPrivate::BuildInputSpriteBrush(
+				ChkHov, Style, EffMargin, false, ComputeAspectSize(ChkHov),
+				IsValid(Style.ActiveHoveredSprite) ? SafeTint : UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 1.12f)));
+			NewStyle.SetCheckedPressedImage(UIForgeControllerPrivate::BuildInputSpriteBrush(
+				ChkPrs, Style, EffMargin, false, ComputeAspectSize(ChkPrs),
+				IsValid(Style.ActivePressedSprite) ? SafeTint : UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 0.78f)));
+		}
+		else
+		{
+			NewStyle.CheckedImage.TintColor = FSlateColor(SafeTint);
+			NewStyle.CheckedHoveredImage.TintColor = FSlateColor(UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 1.12f));
+			NewStyle.CheckedPressedImage.TintColor = FSlateColor(UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 0.78f));
+		}
+
+		if (IsValid(Style.DisabledSprite))
+		{
+			const FVector2D Sz = ComputeAspectSize(Style.DisabledSprite.Get());
+			NewStyle.SetUndeterminedImage(UIForgeControllerPrivate::BuildInputSpriteBrush(Style.DisabledSprite.Get(), Style, EffMargin, false, Sz, SafeTint));
+			NewStyle.SetUndeterminedHoveredImage(UIForgeControllerPrivate::BuildInputSpriteBrush(Style.DisabledSprite.Get(), Style, EffMargin, false, Sz, UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 1.10f)));
+			NewStyle.SetUndeterminedPressedImage(UIForgeControllerPrivate::BuildInputSpriteBrush(Style.DisabledSprite.Get(), Style, EffMargin, false, Sz, UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 0.78f)));
+		}
+
+		CheckBox->SetWidgetStyle(NewStyle);
+		SyncFXLayersForElement(Entry, Style);
+		return;
+	}
+
+	if (USlider* Slider = Cast<USlider>(VisualWidget))
+	{
+		RemoveElementMIDs(Entry.ElementName);
+		Entry.bLastHadProceduralFX = false;
+		Entry.bLastHadColorTint = false;
+		Entry.bLastHadShaderFX = false;
+
+		if (!Entry.bHasBaseSliderState)
+		{
+			Entry.BaseSliderStyle = Slider->GetWidgetStyle();
+			Entry.BaseSliderBarColor = Slider->GetSliderBarColor();
+			Entry.BaseSliderHandleColor = Slider->GetSliderHandleColor();
+			Entry.bHasBaseSliderState = true;
+		}
+
+		const FLinearColor AdjustedTint = UIForgeControllerPrivate::ApplyColorAdjustments(
+			UIForgeControllerPrivate::SanitizeLinearColor(Style.TintColor),
+			Style.HueShift, Style.Saturation, Style.Brightness);
+		const FLinearColor SafeTint = SimulateColorblind(AdjustedTint, ColorblindMode);
+		const FMargin RawMargin = (Style.bUseGlobalSliceMargin && IsValid(ActiveTheme)) ? ActiveTheme->Default9SliceMargin : Style.SliceMargin;
+		const FMargin EffMargin = UIForgeControllerPrivate::SanitizeMargin9Slice(RawMargin);
+
+		FSliderStyle NewStyle = Entry.BaseSliderStyle;
+		const float TrackHeight = (SafeSizeOverride.Y > KINDA_SMALL_NUMBER)
+			? FMath::Clamp(SafeSizeOverride.Y, 6.0f, 96.0f)
+			: ((Entry.BaseSize.Y > KINDA_SMALL_NUMBER) ? FMath::Clamp(Entry.BaseSize.Y * 0.55f, 10.0f, 48.0f) : FMath::Max(10.0f, NewStyle.BarThickness));
+		const float TrackWidth = (SafeSizeOverride.X > KINDA_SMALL_NUMBER)
+			? SafeSizeOverride.X
+			: ((Entry.BaseSize.X > KINDA_SMALL_NUMBER) ? Entry.BaseSize.X : 240.0f);
+		const float SafeThumbScale = FMath::IsFinite(Style.SliderThumbScale) ? FMath::Clamp(Style.SliderThumbScale, 0.25f, 3.0f) : 1.0f;
+
+		FSlateBrush NormalTrackBrush = Entry.BaseSliderStyle.NormalBarImage;
+		FSlateBrush HoveredTrackBrush = Entry.BaseSliderStyle.HoveredBarImage;
+		FSlateBrush DisabledTrackBrush = Entry.BaseSliderStyle.DisabledBarImage;
+		if (IsValid(Style.IdleSprite))
+		{
+			const FVector2D TrackSz(TrackWidth, TrackHeight);
+			NormalTrackBrush = UIForgeControllerPrivate::BuildInputSpriteBrush(Style.IdleSprite.Get(), Style, EffMargin, true, TrackSz, FLinearColor::White);
+			UTexture2D* HovTrack = IsValid(Style.HoveredSprite) ? Style.HoveredSprite.Get() : Style.IdleSprite.Get();
+			UTexture2D* DisTrack = IsValid(Style.DisabledSprite) ? Style.DisabledSprite.Get() : Style.IdleSprite.Get();
+			HoveredTrackBrush = UIForgeControllerPrivate::BuildInputSpriteBrush(
+				HovTrack, Style, EffMargin, true, TrackSz,
+				IsValid(Style.HoveredSprite) ? FLinearColor::White : FLinearColor(1.10f, 1.10f, 1.10f, 1.0f));
+			DisabledTrackBrush = UIForgeControllerPrivate::BuildInputSpriteBrush(
+				DisTrack, Style, EffMargin, true, TrackSz,
+				IsValid(Style.DisabledSprite) ? FLinearColor::White : FLinearColor(0.55f, 0.55f, 0.55f, 0.75f));
+		}
+		Entry.CachedSliderTrackNormalBrush = NormalTrackBrush;
+		Entry.CachedSliderTrackHoveredBrush = HoveredTrackBrush;
+		Entry.CachedSliderTrackDisabledBrush = DisabledTrackBrush;
+		NewStyle.SetBarThickness(TrackHeight);
+
+		FSlateBrush NormalThumbBrush = Entry.BaseSliderStyle.NormalThumbImage;
+		FSlateBrush HoveredThumbBrush = Entry.BaseSliderStyle.HoveredThumbImage;
+		FSlateBrush DisabledThumbBrush = Entry.BaseSliderStyle.DisabledThumbImage;
+		if (IsValid(Style.ActiveSprite))
+		{
+			const float BaseThumbDim = FMath::Clamp(TrackHeight * 2.15f * SafeThumbScale, 14.0f, 160.0f);
+			auto ComputeThumbSize = [BaseThumbDim](UTexture2D* Tex) -> FVector2D
+			{
+				if (!IsValid(Tex)) { return FVector2D(BaseThumbDim, BaseThumbDim); }
+				const FVector2D TS = UIForgeControllerPrivate::GetTrueTextureSize(Tex);
+				const float Aspect = TS.X / FMath::Max(1.0f, TS.Y);
+				return (Aspect >= 1.0f)
+					? FVector2D(BaseThumbDim * FMath::Clamp(Aspect, 1.0f, 1.6f), BaseThumbDim)
+					: FVector2D(BaseThumbDim, BaseThumbDim * FMath::Clamp(1.0f / Aspect, 1.0f, 1.6f));
+			};
+			const FVector2D ThumbSz = ComputeThumbSize(Style.ActiveSprite.Get());
+			NormalThumbBrush = UIForgeControllerPrivate::BuildInputSpriteBrush(Style.ActiveSprite.Get(), Style, EffMargin, false, ThumbSz, FLinearColor::White);
+			UTexture2D* HovThumb = IsValid(Style.ActiveHoveredSprite) ? Style.ActiveHoveredSprite.Get() : Style.ActiveSprite.Get();
+			UTexture2D* DisThumb = IsValid(Style.ActiveDisabledSprite) ? Style.ActiveDisabledSprite.Get() : Style.ActiveSprite.Get();
+			HoveredThumbBrush = UIForgeControllerPrivate::BuildInputSpriteBrush(
+				HovThumb, Style, EffMargin, false, ComputeThumbSize(HovThumb),
+				IsValid(Style.ActiveHoveredSprite) ? FLinearColor::White : FLinearColor(1.14f, 1.14f, 1.14f, 1.0f));
+			DisabledThumbBrush = UIForgeControllerPrivate::BuildInputSpriteBrush(
+				DisThumb, Style, EffMargin, false, ComputeThumbSize(DisThumb),
+				IsValid(Style.ActiveDisabledSprite) ? FLinearColor::White : FLinearColor(0.55f, 0.55f, 0.55f, 0.75f));
+		}
+		else if (!FMath::IsNearlyEqual(SafeThumbScale, 1.0f))
+		{
+			auto ScaleThumb = [SafeThumbScale](FSlateBrush& Brush)
+			{
+				if (Brush.ImageSize.X > KINDA_SMALL_NUMBER && Brush.ImageSize.Y > KINDA_SMALL_NUMBER)
+				{
+					Brush.SetImageSize(FVector2D(
+						FMath::Clamp(Brush.ImageSize.X * SafeThumbScale, 8.0f, 160.0f),
+						FMath::Clamp(Brush.ImageSize.Y * SafeThumbScale, 8.0f, 160.0f)));
+				}
+			};
+			ScaleThumb(NormalThumbBrush);
+			ScaleThumb(HoveredThumbBrush);
+			ScaleThumb(DisabledThumbBrush);
+		}
+		Entry.CachedSliderThumbNormalBrush = NormalThumbBrush;
+		Entry.CachedSliderThumbHoveredBrush = HoveredThumbBrush;
+		Entry.CachedSliderThumbDisabledBrush = DisabledThumbBrush;
+
+		const bool bUseSplitUnderlay = (Style.bEnableSliderActiveFill || Style.SliderTravelStart >= 0.0f || Style.SliderTravelEnd >= 0.0f)
+			&& Slider->GetOrientation() != Orient_Vertical
+			&& IsValid(TransformWidget)
+			&& Cast<UCanvasPanel>(TransformWidget->GetParent()) != nullptr
+			&& Cast<UCanvasPanelSlot>(TransformWidget->Slot) != nullptr;
+		if (bUseSplitUnderlay)
+		{
+			// Full 3-layer stack: Track -> Fill -> Runner Thumb, while USlider keeps 1:1 mouse hit-testing over [TravelStart, SlotW - TravelEnd].
+			float TravelStart = 0.0f;
+			float TravelEnd = 0.0f;
+			UIForgeControllerPrivate::ComputeSliderTravelBounds(Style, TrackWidth, TrackHeight, NormalThumbBrush.ImageSize.X, TravelStart, TravelEnd);
+			Slider->SetIndentHandle(false);
+
+			FSlateBrush NoDrawBar;
+			NoDrawBar.DrawAs = ESlateBrushDrawType::NoDrawType;
+			NewStyle.SetNormalBarImage(NoDrawBar);
+			NewStyle.SetHoveredBarImage(NoDrawBar);
+			NewStyle.SetDisabledBarImage(NoDrawBar);
+
+			FSlateBrush NoDrawThumb;
+			NoDrawThumb.DrawAs = ESlateBrushDrawType::NoDrawType;
+			NoDrawThumb.ImageSize = FVector2D(TravelStart + TravelEnd, FMath::Max(12.0f, NormalThumbBrush.ImageSize.Y));
+			NewStyle.SetNormalThumbImage(NoDrawThumb);
+			NewStyle.SetHoveredThumbImage(NoDrawThumb);
+			NewStyle.SetDisabledThumbImage(NoDrawThumb);
+		}
+		else
+		{
+			NewStyle.SetNormalBarImage(NormalTrackBrush);
+			NewStyle.SetHoveredBarImage(HoveredTrackBrush);
+			NewStyle.SetDisabledBarImage(DisabledTrackBrush);
+			NewStyle.SetNormalThumbImage(NormalThumbBrush);
+			NewStyle.SetHoveredThumbImage(HoveredThumbBrush);
+			NewStyle.SetDisabledThumbImage(DisabledThumbBrush);
+		}
+
+		Slider->SetWidgetStyle(NewStyle);
+		Slider->SetSliderBarColor(SafeTint);
+		Slider->SetSliderHandleColor(SafeTint);
+		SyncSliderLiveState(Entry, Style, true);
+		SyncFXLayersForElement(Entry, Style);
+		return;
+	}
+
+	if (UEditableTextBox* TextBox = Cast<UEditableTextBox>(VisualWidget))
+	{
+		RemoveElementMIDs(Entry.ElementName);
+		Entry.bLastHadProceduralFX = false;
+		Entry.bLastHadColorTint = false;
+		Entry.bLastHadShaderFX = false;
+
+		if (!Entry.bHasBaseEditableTextState)
+		{
+			Entry.BaseEditableTextBoxStyle = UIForgeControllerPrivate::GetEditableTextBoxStyleCompat(TextBox);
+			Entry.BaseEditableText = TextBox->GetText();
+			Entry.BaseJustification = TextBox->GetJustification();
+			Entry.bHasBaseEditableTextState = true;
+			Entry.bEditableTextWasOverridden = false;
+		}
+
+		const FLinearColor AdjustedTint = UIForgeControllerPrivate::ApplyColorAdjustments(
+			UIForgeControllerPrivate::SanitizeLinearColor(Style.TintColor),
+			Style.HueShift, Style.Saturation, Style.Brightness);
+		const FLinearColor SafeTint = SimulateColorblind(AdjustedTint, ColorblindMode);
+		const FMargin RawMargin = (Style.bUseGlobalSliceMargin && IsValid(ActiveTheme)) ? ActiveTheme->Default9SliceMargin : Style.SliceMargin;
+		const FMargin EffMargin = UIForgeControllerPrivate::SanitizeMargin9Slice(RawMargin);
+
+		FEditableTextBoxStyle NewStyle = Entry.BaseEditableTextBoxStyle;
+		const bool bHasReliableBaseSize = !Entry.bIsStretchedCanvas && !Entry.bBaseAutoSize && Entry.BaseSize.X > KINDA_SMALL_NUMBER && Entry.BaseSize.Y > KINDA_SMALL_NUMBER;
+		const FVector2D FieldSz(
+			SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : (bHasReliableBaseSize ? Entry.BaseSize.X : 0.0f),
+			SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : (bHasReliableBaseSize ? Entry.BaseSize.Y : 0.0f));
+
+		const FVector2D CachedInputSz = TextBox->GetCachedGeometry().GetLocalSize();
+		const float PadRefW = (FieldSz.X > KINDA_SMALL_NUMBER)
+			? FieldSz.X
+			: ((FMath::IsFinite(CachedInputSz.X) && CachedInputSz.X > 4.0f) ? CachedInputSz.X : 240.0f);
+		const float PadRefH = (FieldSz.Y > KINDA_SMALL_NUMBER)
+			? FieldSz.Y
+			: ((FMath::IsFinite(CachedInputSz.Y) && CachedInputSz.Y > 4.0f) ? CachedInputSz.Y : 48.0f);
+
+		float AutoPadH = FMath::Clamp(FMath::Min(PadRefH * 0.56f, PadRefW * 0.14f), 8.0f, 64.0f);
+		float AutoPadV = FMath::Clamp(PadRefH * 0.14f, 3.0f, 16.0f);
+		if (IsValid(Style.IdleSprite) && Style.bUse9Slice && Style.bUsePixelSliceMargin)
+		{
+			constexpr float MaxBorderFraction = 0.60f;
+			const float SumX = FMath::Max(0.0f, Style.SliceMarginPx.Left) + FMath::Max(0.0f, Style.SliceMarginPx.Right);
+			const float SumY = FMath::Max(0.0f, Style.SliceMarginPx.Top) + FMath::Max(0.0f, Style.SliceMarginPx.Bottom);
+			float FitScale = 1.0f;
+			if (SumX > KINDA_SMALL_NUMBER && SumX > PadRefW * MaxBorderFraction)
+			{
+				FitScale = FMath::Min(FitScale, (PadRefW * MaxBorderFraction) / SumX);
+			}
+			if (SumY > KINDA_SMALL_NUMBER && SumY > PadRefH * MaxBorderFraction)
+			{
+				FitScale = FMath::Min(FitScale, (PadRefH * MaxBorderFraction) / SumY);
+			}
+			FitScale = FMath::Clamp(FitScale, 0.05f, 1.0f);
+			const float RenderedCapX = FMath::Max(Style.SliceMarginPx.Left, Style.SliceMarginPx.Right) * FitScale;
+			const float RenderedCapY = FMath::Max(Style.SliceMarginPx.Top, Style.SliceMarginPx.Bottom) * FitScale;
+			AutoPadH = FMath::Clamp(RenderedCapX + PadRefH * 0.22f, 12.0f, PadRefW * 0.35f);
+			AutoPadV = FMath::Clamp(RenderedCapY * 0.45f, 3.0f, PadRefH * 0.28f);
+		}
+		const float FinalPadH = (Style.InputTextPadding.X >= 0.0f && FMath::IsFinite(Style.InputTextPadding.X))
+			? FMath::Clamp(Style.InputTextPadding.X, 0.0f, FMath::Max(0.0f, PadRefW * 0.45f))
+			: AutoPadH;
+		const float FinalPadV = (Style.InputTextPadding.Y >= 0.0f && FMath::IsFinite(Style.InputTextPadding.Y))
+			? FMath::Clamp(Style.InputTextPadding.Y, 0.0f, FMath::Max(0.0f, PadRefH * 0.42f))
+			: AutoPadV;
+
+		if (IsValid(Style.IdleSprite))
+		{
+			NewStyle.SetPadding(FMargin(FinalPadH, FinalPadV, FinalPadH, FinalPadV));
+			NewStyle.SetBackgroundImageNormal(UIForgeControllerPrivate::BuildInputSpriteBrush(Style.IdleSprite.Get(), Style, EffMargin, true, FieldSz, SafeTint));
+			UTexture2D* HovTex = IsValid(Style.HoveredSprite) ? Style.HoveredSprite.Get() : Style.IdleSprite.Get();
+			UTexture2D* FocTex = IsValid(Style.ActiveSprite) ? Style.ActiveSprite.Get() : Style.IdleSprite.Get();
+			UTexture2D* DisTex = IsValid(Style.DisabledSprite) ? Style.DisabledSprite.Get() : Style.IdleSprite.Get();
+			NewStyle.SetBackgroundImageHovered(UIForgeControllerPrivate::BuildInputSpriteBrush(
+				HovTex, Style, EffMargin, true, FieldSz,
+				IsValid(Style.HoveredSprite) ? SafeTint : UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 1.08f)));
+			NewStyle.SetBackgroundImageFocused(UIForgeControllerPrivate::BuildInputSpriteBrush(
+				FocTex, Style, EffMargin, true, FieldSz,
+				IsValid(Style.ActiveSprite) ? SafeTint : UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 1.15f)));
+			NewStyle.SetBackgroundImageReadOnly(UIForgeControllerPrivate::BuildInputSpriteBrush(
+				DisTex, Style, EffMargin, true, FieldSz,
+				IsValid(Style.DisabledSprite) ? SafeTint : UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 0.65f)));
+		}
+		else
+		{
+			if ((Style.InputTextPadding.X >= 0.0f && FMath::IsFinite(Style.InputTextPadding.X))
+				|| (Style.InputTextPadding.Y >= 0.0f && FMath::IsFinite(Style.InputTextPadding.Y)))
+			{
+				NewStyle.SetPadding(FMargin(FinalPadH, FinalPadV, FinalPadH, FinalPadV));
+			}
+			NewStyle.BackgroundImageNormal.TintColor = FSlateColor(SafeTint);
+			NewStyle.BackgroundImageHovered.TintColor = FSlateColor(UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 1.08f));
+			NewStyle.BackgroundImageFocused.TintColor = FSlateColor(UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 1.15f));
+			NewStyle.BackgroundImageReadOnly.TintColor = FSlateColor(UIForgeControllerPrivate::ScaleRgbKeepAlpha(SafeTint, 0.65f));
+		}
+
+		// Typography overrides on the editable text field
+		FSlateFontInfo EffectiveFont = NewStyle.TextStyle.Font;
+		if (IsValid(Style.FontObject))
+		{
+			EffectiveFont.FontObject = Style.FontObject.Get();
+			if (!Style.TypefaceName.IsNone())
+			{
+				EffectiveFont.TypefaceFontName = Style.TypefaceName;
+			}
+			else if (Style.FontObject.Get() != Entry.BaseEditableTextBoxStyle.TextStyle.Font.FontObject)
+			{
+				EffectiveFont.TypefaceFontName = NAME_None;
+			}
+		}
+		else if (!Style.TypefaceName.IsNone())
+		{
+			EffectiveFont.TypefaceFontName = Style.TypefaceName;
+		}
+		if (IsValid(Style.FontMaterial) && UUIForgeThemeDataAsset::IsValidUIMaterial(Style.FontMaterial.Get()))
+		{
+			EffectiveFont.FontMaterial = Style.FontMaterial.Get();
+		}
+		if (Style.bOverrideFontSize)
+		{
+			EffectiveFont.Size = static_cast<float>(FMath::Clamp(Style.FontSize, 6, 140));
+		}
+		else if (FieldSz.Y > KINDA_SMALL_NUMBER)
+		{
+			const float InnerWellH = FMath::Max(14.0f, PadRefH - (2.0f * FinalPadV));
+			EffectiveFont.Size = static_cast<float>(FMath::Clamp(FMath::RoundToInt(InnerWellH * 0.46f), 11, 48));
+		}
+		if (Style.bOverrideTextOutline)
+		{
+			EffectiveFont.OutlineSettings.OutlineSize = FMath::Clamp(Style.OutlineSize, 0, 12);
+			EffectiveFont.OutlineSettings.OutlineColor = SimulateColorblind(UIForgeControllerPrivate::SanitizeLinearColor(Style.OutlineColor), ColorblindMode);
+		}
+		else if (ColorblindMode != EUIForgeColorblindMode::Normal)
+		{
+			EffectiveFont.OutlineSettings.OutlineColor = SimulateColorblind(EffectiveFont.OutlineSettings.OutlineColor, ColorblindMode);
+		}
+		NewStyle.TextStyle.SetFont(EffectiveFont);
+		if (Style.bOverrideTextColor)
+		{
+			const FLinearColor SimCol = SimulateColorblind(UIForgeControllerPrivate::SanitizeLinearColor(Style.TextColor), ColorblindMode);
+			NewStyle.TextStyle.SetColorAndOpacity(FSlateColor(SimCol));
+			NewStyle.SetForegroundColor(FSlateColor(SimCol));
+		}
+		else if (ColorblindMode != EUIForgeColorblindMode::Normal && NewStyle.TextStyle.ColorAndOpacity.IsColorSpecified())
+		{
+			const FLinearColor SimCol = SimulateColorblind(NewStyle.TextStyle.ColorAndOpacity.GetSpecifiedColor(), ColorblindMode);
+			NewStyle.TextStyle.SetColorAndOpacity(FSlateColor(SimCol));
+			NewStyle.SetForegroundColor(FSlateColor(SimCol));
+		}
+
+		if (Style.bOverrideText)
+		{
+			TextBox->SetText(bPseudoLocEnabled ? BuildPseudoLocalizedText(Style.TextOverride) : Style.TextOverride);
+			Entry.bEditableTextWasOverridden = true;
+		}
+		else if (Entry.bEditableTextWasOverridden || bPseudoLocEnabled)
+		{
+			TextBox->SetText(bPseudoLocEnabled ? BuildPseudoLocalizedText(Entry.BaseEditableText) : Entry.BaseEditableText);
+			if (!bPseudoLocEnabled)
+			{
+				Entry.bEditableTextWasOverridden = false;
+			}
+		}
+
+		if (Style.bOverrideJustification)
+		{
+			TextBox->SetJustification(Style.TextJustification);
+		}
+		else
+		{
+			TextBox->SetJustification(Entry.BaseJustification);
+		}
+
+		UIForgeControllerPrivate::SetEditableTextBoxStyleCompat(TextBox, NewStyle);
 		SyncFXLayersForElement(Entry, Style);
 		return;
 	}
@@ -3035,11 +3956,14 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 	{
 		const FMargin RawMargin = (Style.bUseGlobalSliceMargin && IsValid(ActiveTheme)) ? ActiveTheme->Default9SliceMargin : Style.SliceMargin;
 		const FMargin EffectiveMargin = UIForgeControllerPrivate::SanitizeMargin9Slice(RawMargin);
-		auto MakeSpriteBrush = [&Style, &EffectiveMargin](UTexture2D* SpriteTex) -> FSlateBrush
+		auto MakeSpriteBrush = [&Style, &EffectiveMargin, &SafeSizeOverride, &Entry](UTexture2D* SpriteTex) -> FSlateBrush
 		{
 			FSlateBrush Brush;
 			Brush.SetResourceObject(SpriteTex);
-			Brush.SetImageSize(FVector2D(static_cast<float>(SpriteTex->GetSizeX()), static_cast<float>(SpriteTex->GetSizeY())));
+			const FVector2D TrueSz = UIForgeControllerPrivate::GetTrueTextureSize(SpriteTex);
+			const float TexW = TrueSz.X;
+			const float TexH = TrueSz.Y;
+			Brush.SetImageSize(TrueSz);
 			if (Style.bUse9Slice && Style.bUsePixelSliceMargin)
 			{
 				UUIForgeController::ApplyNineSlicePixels(
@@ -3054,6 +3978,21 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 			{
 				Brush.DrawAs = Style.bUse9Slice ? ESlateBrushDrawType::Box : ESlateBrushDrawType::Image;
 				Brush.Margin = Style.bUse9Slice ? EffectiveMargin : FMargin(0.0f);
+			}
+			const bool bHasReliableBaseSize = !Entry.bIsStretchedCanvas && !Entry.bBaseAutoSize && Entry.BaseSize.X > KINDA_SMALL_NUMBER && Entry.BaseSize.Y > KINDA_SMALL_NUMBER;
+			const FVector2D TargetSz(
+				SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : (bHasReliableBaseSize ? Entry.BaseSize.X : 0.0f),
+				SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : (bHasReliableBaseSize ? Entry.BaseSize.Y : 0.0f));
+			if (Style.bUse9Slice && TargetSz.X > KINDA_SMALL_NUMBER && TargetSz.Y > KINDA_SMALL_NUMBER)
+			{
+				Brush.SetImageSize(UIForgeControllerPrivate::ComputeNineSliceImageSize(TrueSz, TargetSz, Style));
+			}
+			else if (SafeSizeOverride.X > KINDA_SMALL_NUMBER || SafeSizeOverride.Y > KINDA_SMALL_NUMBER)
+			{
+				// Keep 1:1 pixel parity across containers when SizeOverride is specified on non-9-slice sprites.
+				Brush.SetImageSize(FVector2D(
+					SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : TexW,
+					SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : TexH));
 			}
 			Brush.TintColor = FSlateColor(FLinearColor::White);
 			return Brush;
@@ -3163,7 +4102,15 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 	}
 	else if (UImage* Image = Cast<UImage>(VisualWidget))
 	{
-		Image->SetBrush(Entry.BaseImageBrush);
+		FSlateBrush AdjustedBaseBrush = Entry.BaseImageBrush;
+		if (SafeSizeOverride.X > KINDA_SMALL_NUMBER || SafeSizeOverride.Y > KINDA_SMALL_NUMBER)
+		{
+			const FVector2D CurSz = AdjustedBaseBrush.GetImageSize();
+			AdjustedBaseBrush.SetImageSize(FVector2D(
+				SafeSizeOverride.X > KINDA_SMALL_NUMBER ? SafeSizeOverride.X : CurSz.X,
+				SafeSizeOverride.Y > KINDA_SMALL_NUMBER ? SafeSizeOverride.Y : CurSz.Y));
+		}
+		Image->SetBrush(AdjustedBaseBrush);
 		Image->SetColorAndOpacity(SafeTintColor);
 	}
 	else if (UButton* Button = Cast<UButton>(VisualWidget))
@@ -3607,6 +4554,518 @@ void UUIForgeController::EmptyAllFXLayers()
 	}
 }
 
+void UUIForgeController::RemoveSliderFillImage(FName ElementName)
+{
+	UUserWidget* OwnerWidget = BoundWidget.Get();
+	const bool bCanDiscard = !IsEngineExitRequested() && !IsGarbageCollecting() && UObjectInitialized();
+	UWidgetTree* Tree = (bCanDiscard && IsValid(OwnerWidget) && !OwnerWidget->HasAnyFlags(RF_BeginDestroyed)) ? OwnerWidget->WidgetTree.Get() : nullptr;
+
+	if (TObjectPtr<UImage>* FoundImg = ActiveSliderFillImages.Find(ElementName))
+	{
+		if (bCanDiscard && IsValid(*FoundImg) && !(*FoundImg)->HasAnyFlags(RF_BeginDestroyed))
+		{
+			UIForgeControllerPrivate::DiscardFXOverlayImage(*FoundImg, Tree);
+		}
+		ActiveSliderFillImages.Remove(ElementName);
+	}
+	if (TObjectPtr<UImage>* FoundTrack = ActiveSliderTrackImages.Find(ElementName))
+	{
+		if (bCanDiscard && IsValid(*FoundTrack) && !(*FoundTrack)->HasAnyFlags(RF_BeginDestroyed))
+		{
+			UIForgeControllerPrivate::DiscardFXOverlayImage(*FoundTrack, Tree);
+		}
+		ActiveSliderTrackImages.Remove(ElementName);
+	}
+	if (TObjectPtr<UImage>* FoundThumb = ActiveSliderThumbImages.Find(ElementName))
+	{
+		if (bCanDiscard && IsValid(*FoundThumb) && !(*FoundThumb)->HasAnyFlags(RF_BeginDestroyed))
+		{
+			UIForgeControllerPrivate::DiscardFXOverlayImage(*FoundThumb, Tree);
+		}
+		ActiveSliderThumbImages.Remove(ElementName);
+	}
+	if (FUIForgeRegisteredWidget* Entry = RegisteredElements.Find(ElementName))
+	{
+		Entry->LastSliderNormalizedValue = -1.0f;
+		Entry->LastSliderZOrder = MIN_int32;
+		Entry->LastSliderTrackVisualState = -1;
+		Entry->bHasSliderLiveCache = false;
+	}
+}
+
+void UUIForgeController::EmptyAllSliderFillImages()
+{
+	if (!IsEngineExitRequested() && !IsGarbageCollecting() && UObjectInitialized())
+	{
+		UUserWidget* OwnerWidget = BoundWidget.Get();
+		UWidgetTree* Tree = (IsValid(OwnerWidget) && !OwnerWidget->HasAnyFlags(RF_BeginDestroyed)) ? OwnerWidget->WidgetTree.Get() : nullptr;
+		for (TPair<FName, TObjectPtr<UImage>>& Pair : ActiveSliderFillImages)
+		{
+			if (IsValid(Pair.Value) && !Pair.Value->HasAnyFlags(RF_BeginDestroyed))
+			{
+				UIForgeControllerPrivate::DiscardFXOverlayImage(Pair.Value, Tree);
+			}
+		}
+		for (TPair<FName, TObjectPtr<UImage>>& Pair : ActiveSliderTrackImages)
+		{
+			if (IsValid(Pair.Value) && !Pair.Value->HasAnyFlags(RF_BeginDestroyed))
+			{
+				UIForgeControllerPrivate::DiscardFXOverlayImage(Pair.Value, Tree);
+			}
+		}
+		for (TPair<FName, TObjectPtr<UImage>>& Pair : ActiveSliderThumbImages)
+		{
+			if (IsValid(Pair.Value) && !Pair.Value->HasAnyFlags(RF_BeginDestroyed))
+			{
+				UIForgeControllerPrivate::DiscardFXOverlayImage(Pair.Value, Tree);
+			}
+		}
+	}
+	ActiveSliderFillImages.Empty();
+	ActiveSliderTrackImages.Empty();
+	ActiveSliderThumbImages.Empty();
+	for (TPair<FName, FUIForgeRegisteredWidget>& Pair : RegisteredElements)
+	{
+		Pair.Value.LastSliderNormalizedValue = -1.0f;
+		Pair.Value.LastSliderZOrder = MIN_int32;
+		Pair.Value.LastSliderTrackVisualState = -1;
+		Pair.Value.bHasSliderLiveCache = false;
+	}
+}
+
+void UUIForgeController::SyncSliderLiveState(FUIForgeRegisteredWidget& Entry, const FUIForgeElementStyle& Style, bool bForceUpdate)
+{
+	if (HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) || IsTemplate() || IsEngineExitRequested() || IsGarbageCollecting())
+	{
+		return;
+	}
+
+	USlider* Slider = Cast<USlider>(Entry.VisualWidget.Get());
+	UUserWidget* OwnerWidget = BoundWidget.Get();
+	if (!IsValid(Slider) || !IsValid(OwnerWidget) || OwnerWidget->IsTemplate()
+		|| OwnerWidget->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed)
+		|| !IsValid(OwnerWidget->WidgetTree) || OwnerWidget->WidgetTree->HasAnyFlags(RF_BeginDestroyed))
+	{
+		return;
+	}
+
+	const float RawNorm = Slider->GetNormalizedValue();
+	const float Norm = FMath::IsFinite(RawNorm) ? FMath::Clamp(RawNorm, 0.0f, 1.0f) : 0.0f;
+	const bool bNormChanged = !Entry.bHasSliderLiveCache || !FMath::IsNearlyEqual(Norm, Entry.LastSliderNormalizedValue, 0.0005f);
+
+	// Update linked readout text whenever forced or value changed (even if active fill is disabled).
+	if ((bForceUpdate || bNormChanged) && !Style.LinkedValueTextElement.IsNone())
+	{
+		if (UTextBlock* ValueTB = Cast<UTextBlock>(OwnerWidget->WidgetTree->FindWidget(Style.LinkedValueTextElement)))
+		{
+			const int32 Pct = FMath::Clamp(FMath::RoundToInt(Norm * 100.0f), 0, 100);
+			const FString Fmt = Style.SliderValueFormat.IsEmpty() ? FString(TEXT("{0}%")) : Style.SliderValueFormat;
+			const FString Formatted = Fmt.Replace(TEXT("{0}"), *FString::FromInt(Pct));
+			const FText FinalText = FText::FromString(Formatted);
+			ValueTB->SetText(bPseudoLocEnabled ? BuildPseudoLocalizedText(FinalText) : FinalText);
+		}
+	}
+
+	// 2. Full 3-layer stack: Track (100% SlotSize) -> Active Fill -> Runner Thumb (strictly clamped to [TravelStart, SlotW - TravelEnd]).
+	const bool bUseSplitStack = (Style.bEnableSliderActiveFill || Style.SliderTravelStart >= 0.0f || Style.SliderTravelEnd >= 0.0f);
+	if (!bUseSplitStack || Slider->GetOrientation() == Orient_Vertical)
+	{
+		Entry.LastSliderNormalizedValue = Norm;
+		Entry.bHasSliderLiveCache = true;
+		RemoveSliderFillImage(Entry.ElementName);
+		return;
+	}
+
+	UWidget* TransformWidget = Entry.TransformWidget.Get();
+	if (!IsValid(TransformWidget))
+	{
+		RemoveSliderFillImage(Entry.ElementName);
+		return;
+	}
+
+	// Collapse all three underlay images cleanly when slider is hidden or collapsed (do not spawn onto hidden sliders).
+	if (!Style.bVisible
+		|| TransformWidget->GetVisibility() == ESlateVisibility::Collapsed
+		|| TransformWidget->GetVisibility() == ESlateVisibility::Hidden)
+	{
+		if (TObjectPtr<UImage>* ExistingFill = ActiveSliderFillImages.Find(Entry.ElementName))
+		{
+			if (IsValid(*ExistingFill)) { (*ExistingFill)->SetVisibility(ESlateVisibility::Collapsed); }
+		}
+		if (TObjectPtr<UImage>* ExistingTrack = ActiveSliderTrackImages.Find(Entry.ElementName))
+		{
+			if (IsValid(*ExistingTrack)) { (*ExistingTrack)->SetVisibility(ESlateVisibility::Collapsed); }
+		}
+		if (TObjectPtr<UImage>* ExistingThumb = ActiveSliderThumbImages.Find(Entry.ElementName))
+		{
+			if (IsValid(*ExistingThumb)) { (*ExistingThumb)->SetVisibility(ESlateVisibility::Collapsed); }
+		}
+		Entry.LastSliderNormalizedValue = Norm;
+		Entry.bHasSliderLiveCache = false;
+		return;
+	}
+
+	UCanvasPanel* HostCanvas = Cast<UCanvasPanel>(TransformWidget->GetParent());
+	UCanvasPanelSlot* SliderSlot = Cast<UCanvasPanelSlot>(TransformWidget->Slot);
+	if (!IsValid(HostCanvas) || !IsValid(SliderSlot))
+	{
+		RemoveSliderFillImage(Entry.ElementName);
+		return;
+	}
+
+	const FSliderStyle& SldStyle = Slider->GetWidgetStyle();
+	const FAnchors RawAnchors = SliderSlot->GetAnchors();
+	const bool bIsStretched = !FMath::IsNearlyEqual(RawAnchors.Minimum.X, RawAnchors.Maximum.X)
+		|| !FMath::IsNearlyEqual(RawAnchors.Minimum.Y, RawAnchors.Maximum.Y);
+
+	const FVector2D RawCachedSz = Slider->GetCachedGeometry().GetLocalSize();
+	const FVector2D SafeCachedSz(
+		(FMath::IsFinite(RawCachedSz.X) && RawCachedSz.X > 4.0f) ? RawCachedSz.X : 0.0f,
+		(FMath::IsFinite(RawCachedSz.Y) && RawCachedSz.Y > 4.0f) ? RawCachedSz.Y : 0.0f);
+	const FVector2D RawSlotSize = SliderSlot->GetSize();
+	const FVector2D SafeSlotSize(
+		(FMath::IsFinite(RawSlotSize.X) && RawSlotSize.X > 4.0f) ? RawSlotSize.X : 0.0f,
+		(FMath::IsFinite(RawSlotSize.Y) && RawSlotSize.Y > 4.0f) ? RawSlotSize.Y : 0.0f);
+	const FVector2D SlotSize = (bIsStretched || Entry.bBaseAutoSize || SafeSlotSize.X <= 0.0f || SafeSlotSize.Y <= 0.0f)
+		? SafeCachedSz
+		: SafeSlotSize;
+
+	// Resolve exact top-left corner of the slider in HostCanvas local space (handles non-zero alignment & stretched anchors).
+	FVector2D SliderTopLeft = FVector2D::ZeroVector;
+	FAnchors FillAnchors(0.0f, 0.0f, 0.0f, 0.0f);
+	if (bIsStretched)
+	{
+		// Compute un-transformed top-left in HostCanvas local space from anchors/offsets so RenderTransform is applied exactly once.
+		const FVector2D CanvasSz = HostCanvas->GetCachedGeometry().GetLocalSize();
+		const FMargin Offsets = SliderSlot->GetOffsets();
+		const FVector2D RawAlign = SliderSlot->GetAlignment();
+		const FVector2D SafeAlign(
+			FMath::IsFinite(RawAlign.X) ? RawAlign.X : 0.0f,
+			FMath::IsFinite(RawAlign.Y) ? RawAlign.Y : 0.0f);
+		const bool bStretchX = !FMath::IsNearlyEqual(RawAnchors.Minimum.X, RawAnchors.Maximum.X);
+		const bool bStretchY = !FMath::IsNearlyEqual(RawAnchors.Minimum.Y, RawAnchors.Maximum.Y);
+		if (FMath::IsFinite(CanvasSz.X) && FMath::IsFinite(CanvasSz.Y) && CanvasSz.X > 1.0f && CanvasSz.Y > 1.0f)
+		{
+			const float PosX = bStretchX
+				? (RawAnchors.Minimum.X * CanvasSz.X + Offsets.Left)
+				: (RawAnchors.Minimum.X * CanvasSz.X + Offsets.Left - SafeAlign.X * SlotSize.X);
+			const float PosY = bStretchY
+				? (RawAnchors.Minimum.Y * CanvasSz.Y + Offsets.Top)
+				: (RawAnchors.Minimum.Y * CanvasSz.Y + Offsets.Top - SafeAlign.Y * SlotSize.Y);
+			SliderTopLeft = FVector2D(PosX, PosY);
+		}
+		else
+		{
+			SliderTopLeft = FVector2D::ZeroVector;
+		}
+		FillAnchors = FAnchors(0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	else
+	{
+		const FVector2D RawSlotPos = SliderSlot->GetPosition();
+		const FVector2D SafeSlotPos(
+			FMath::IsFinite(RawSlotPos.X) ? RawSlotPos.X : 0.0f,
+			FMath::IsFinite(RawSlotPos.Y) ? RawSlotPos.Y : 0.0f);
+		const FVector2D RawAlign = SliderSlot->GetAlignment();
+		const FVector2D SafeAlign(
+			FMath::IsFinite(RawAlign.X) ? RawAlign.X : 0.0f,
+			FMath::IsFinite(RawAlign.Y) ? RawAlign.Y : 0.0f);
+		SliderTopLeft = SafeSlotPos - (SafeAlign * SlotSize);
+		FillAnchors = RawAnchors;
+	}
+
+	const FVector2D RawCurTrans = TransformWidget->GetRenderTransform().Translation;
+	const FVector2D CurTrans(
+		FMath::IsFinite(RawCurTrans.X) ? RawCurTrans.X : 0.0f,
+		FMath::IsFinite(RawCurTrans.Y) ? RawCurTrans.Y : 0.0f);
+	const FVector2D RawCurScale = TransformWidget->GetRenderTransform().Scale;
+	const FVector2D CurScale(
+		FMath::IsFinite(RawCurScale.X) ? RawCurScale.X : 1.0f,
+		FMath::IsFinite(RawCurScale.Y) ? RawCurScale.Y : 1.0f);
+	const float RawCurAngle = TransformWidget->GetRenderTransformAngle();
+	const float CurAngle = FMath::IsFinite(RawCurAngle) ? RawCurAngle : 0.0f;
+	const float RawCurOpacity = TransformWidget->GetRenderOpacity();
+	const float CurOpacity = FMath::IsFinite(RawCurOpacity) ? FMath::Clamp(RawCurOpacity, 0.0f, 1.0f) : 1.0f;
+	const int32 SliderZ = SliderSlot->GetZOrder();
+	const int32 TrackVisualState = !Slider->GetIsEnabled() ? 2 : (Slider->IsHovered() ? 1 : 0);
+
+	const bool bStateChanged = bNormChanged
+		|| !SliderTopLeft.Equals(Entry.LastSliderPos, 0.1f)
+		|| !SlotSize.Equals(Entry.LastSliderSize, 0.1f)
+		|| !CurTrans.Equals(Entry.LastSliderTrans, 0.1f)
+		|| !CurScale.Equals(Entry.LastSliderScale, 0.001f)
+		|| !FMath::IsNearlyEqual(CurAngle, Entry.LastSliderAngle, 0.05f)
+		|| !FMath::IsNearlyEqual(CurOpacity, Entry.LastSliderOpacity, 0.005f)
+		|| SliderZ != Entry.LastSliderZOrder
+		|| TrackVisualState != Entry.LastSliderTrackVisualState;
+
+	if (!bForceUpdate && Entry.bHasSliderLiveCache && !bStateChanged)
+	{
+		return;
+	}
+
+	Entry.LastSliderNormalizedValue = Norm;
+	Entry.LastSliderPos = SliderTopLeft;
+	Entry.LastSliderSize = SlotSize;
+	Entry.LastSliderTrans = CurTrans;
+	Entry.LastSliderScale = CurScale;
+	Entry.LastSliderAngle = CurAngle;
+	Entry.LastSliderOpacity = CurOpacity;
+	Entry.bHasSliderLiveCache = true;
+
+	auto AcquireTransientSliderImage = [&](TMap<FName, TObjectPtr<UImage>>& TargetMap, const FString& BaseNameStr, bool& bOutAdded) -> UImage*
+	{
+		bOutAdded = false;
+		UImage* Img = nullptr;
+		if (TObjectPtr<UImage>* Existing = TargetMap.Find(Entry.ElementName))
+		{
+			if (IsValid(*Existing) && !(*Existing)->HasAnyFlags(RF_BeginDestroyed))
+			{
+				Img = Existing->Get();
+			}
+		}
+		if (!IsValid(Img))
+		{
+			const FName BaseName(*BaseNameStr);
+			if (UImage* ExistingByName = Cast<UImage>(OwnerWidget->WidgetTree->FindWidget(BaseName)))
+			{
+				if (ExistingByName->HasAnyFlags(RF_Transient) && !ExistingByName->HasAnyFlags(RF_BeginDestroyed))
+				{
+					Img = ExistingByName;
+				}
+			}
+			if (!IsValid(Img))
+			{
+				const FName UniqueName = MakeUniqueObjectName(OwnerWidget->WidgetTree.Get(), UImage::StaticClass(), BaseName);
+				Img = NewObject<UImage>(OwnerWidget->WidgetTree.Get(), UImage::StaticClass(), UniqueName, RF_Transient);
+				if (IsValid(Img))
+				{
+					Img->SetVisibility(ESlateVisibility::HitTestInvisible);
+				}
+			}
+			if (!IsValid(Img))
+			{
+				return nullptr;
+			}
+			if (Img->GetParent() != HostCanvas)
+			{
+				if (UPanelWidget* OldParent = Img->GetParent())
+				{
+					OldParent->RemoveChild(Img);
+				}
+				if (UPanelSlot* NewSlot = HostCanvas->AddChildToCanvas(Img))
+				{
+					NewSlot->SetFlags(RF_Transient);
+				}
+				bOutAdded = true;
+			}
+			TargetMap.Add(Entry.ElementName, Img);
+		}
+		else if (Img->GetParent() != HostCanvas)
+		{
+			if (UPanelWidget* OldParent = Img->GetParent())
+			{
+				OldParent->RemoveChild(Img);
+			}
+			if (UPanelSlot* NewSlot = HostCanvas->AddChildToCanvas(Img))
+			{
+				NewSlot->SetFlags(RF_Transient);
+			}
+			bOutAdded = true;
+		}
+		return Img;
+	};
+
+	bool bTrackAdded = false;
+	bool bFillAdded = false;
+	bool bThumbAdded = false;
+	UImage* TrackImg = AcquireTransientSliderImage(
+		ActiveSliderTrackImages,
+		FString::Printf(TEXT("UIF_SliderFill_Track_%s"), *Entry.ElementName.ToString()),
+		bTrackAdded);
+	UImage* FillImg = AcquireTransientSliderImage(
+		ActiveSliderFillImages,
+		FString::Printf(TEXT("UIF_SliderFill_Bar_%s"), *Entry.ElementName.ToString()),
+		bFillAdded);
+	UImage* ThumbImg = AcquireTransientSliderImage(
+		ActiveSliderThumbImages,
+		FString::Printf(TEXT("UIF_SliderFill_Thumb_%s"), *Entry.ElementName.ToString()),
+		bThumbAdded);
+
+	if (!IsValid(TrackImg) || !IsValid(FillImg) || !IsValid(ThumbImg))
+	{
+		return;
+	}
+
+	if (SlotSize.X <= 4.0f || SlotSize.Y <= 4.0f || !FMath::IsFinite(SliderTopLeft.X) || !FMath::IsFinite(SliderTopLeft.Y))
+	{
+		TrackImg->SetVisibility(ESlateVisibility::Collapsed);
+		FillImg->SetVisibility(ESlateVisibility::Collapsed);
+		ThumbImg->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+
+	// Ensure strict Track -> Fill -> Thumb -> USlider draw order at the exact same SliderZ without removing USlider.
+	UCanvasPanelSlot* TrackSlot = Cast<UCanvasPanelSlot>(TrackImg->Slot);
+	UCanvasPanelSlot* FillSlot = Cast<UCanvasPanelSlot>(FillImg->Slot);
+	UCanvasPanelSlot* ThumbSlot = Cast<UCanvasPanelSlot>(ThumbImg->Slot);
+	if (IsValid(TrackSlot) && IsValid(FillSlot) && IsValid(ThumbSlot))
+	{
+		const bool bNeedsOrderRefresh = bTrackAdded || bFillAdded || bThumbAdded || bForceUpdate || (SliderZ != Entry.LastSliderZOrder);
+		if (bNeedsOrderRefresh)
+		{
+			// Bump all four above SliderZ first (SConstraintCanvas::SetZOrder is a no-op when ZOrder == InZOrder),
+			// then lower strictly in Track -> Fill -> Thumb -> Slider order.
+			if (SliderZ < MAX_int32)
+			{
+				const int32 BumpZ = SliderZ + 1;
+				SliderSlot->SetZOrder(BumpZ);
+				TrackSlot->SetZOrder(BumpZ);
+				FillSlot->SetZOrder(BumpZ);
+				ThumbSlot->SetZOrder(BumpZ);
+			}
+			TrackSlot->SetZOrder(SliderZ);
+			FillSlot->SetZOrder(SliderZ);
+			ThumbSlot->SetZOrder(SliderZ);
+			SliderSlot->SetZOrder(SliderZ);
+			Entry.LastSliderZOrder = SliderZ;
+		}
+	}
+
+	// Track spans 100% of SlotSize.X so artwork fills the entire bounding box with zero dead gap.
+	const float BarThickness = (FMath::IsFinite(SldStyle.BarThickness) && SldStyle.BarThickness > 0.0f) ? SldStyle.BarThickness : 12.0f;
+	const float TrackX = SliderTopLeft.X;
+	const float TrackW = FMath::Max(1.0f, SlotSize.X);
+	const float TrackH = BarThickness;
+	const float TrackY = SliderTopLeft.Y + (0.5f * SlotSize.Y) - (0.5f * TrackH);
+
+	const FSlateBrush& ChosenThumbBrush = (TrackVisualState == 2)
+		? Entry.CachedSliderThumbDisabledBrush
+		: ((TrackVisualState == 1) ? Entry.CachedSliderThumbHoveredBrush : Entry.CachedSliderThumbNormalBrush);
+	const FVector2D ThumbSz(
+		(FMath::IsFinite(ChosenThumbBrush.ImageSize.X) && ChosenThumbBrush.ImageSize.X > 1.0f) ? ChosenThumbBrush.ImageSize.X : 28.0f,
+		(FMath::IsFinite(ChosenThumbBrush.ImageSize.Y) && ChosenThumbBrush.ImageSize.Y > 1.0f) ? ChosenThumbBrush.ImageSize.Y : 28.0f);
+
+	float TravelStart = 0.0f;
+	float TravelEnd = 0.0f;
+	UIForgeControllerPrivate::ComputeSliderTravelBounds(Style, SlotSize.X, TrackH, ThumbSz.X, TravelStart, TravelEnd);
+
+	// Keep USlider's invisible thumb ImageSize.X synced to TravelStart + TravelEnd for 1:1 mouse dragging even after resize.
+	const float DesiredHitIndent = TravelStart + TravelEnd;
+	if (!FMath::IsNearlyEqual(SldStyle.NormalThumbImage.ImageSize.X, DesiredHitIndent, 0.5f))
+	{
+		FSliderStyle UpdatedSldStyle = SldStyle;
+		FSlateBrush NoDrawThumb;
+		NoDrawThumb.DrawAs = ESlateBrushDrawType::NoDrawType;
+		NoDrawThumb.ImageSize = FVector2D(DesiredHitIndent, FMath::Max(12.0f, ThumbSz.Y));
+		UpdatedSldStyle.SetNormalThumbImage(NoDrawThumb);
+		UpdatedSldStyle.SetHoveredThumbImage(NoDrawThumb);
+		UpdatedSldStyle.SetDisabledThumbImage(NoDrawThumb);
+		Slider->SetWidgetStyle(UpdatedSldStyle);
+	}
+
+	// Track & Thumb state-aware brushes + colorblind-safe tints
+	const FSlateBrush& ChosenTrackBrush = (TrackVisualState == 2)
+		? Entry.CachedSliderTrackDisabledBrush
+		: ((TrackVisualState == 1) ? Entry.CachedSliderTrackHoveredBrush : Entry.CachedSliderTrackNormalBrush);
+	if (bTrackAdded || bThumbAdded || bForceUpdate || TrackVisualState != Entry.LastSliderTrackVisualState)
+	{
+		TrackImg->SetBrush(ChosenTrackBrush);
+		ThumbImg->SetBrush(ChosenThumbBrush);
+		Entry.LastSliderTrackVisualState = TrackVisualState;
+	}
+	TrackImg->SetColorAndOpacity(SimulateColorblind(Slider->GetSliderBarColor(), ColorblindMode));
+	ThumbImg->SetColorAndOpacity(SimulateColorblind(Slider->GetSliderHandleColor(), ColorblindMode));
+
+	// Runner Thumb strictly clamped to [TravelStart, SlotSize.X - TravelEnd].
+	const float ThumbCenterX = FMath::Lerp(SliderTopLeft.X + TravelStart, SliderTopLeft.X + SlotSize.X - TravelEnd, Norm);
+	const float ThumbLeftX = ThumbCenterX - (0.5f * ThumbSz.X);
+	const float ThumbTopY = SliderTopLeft.Y + (0.5f * SlotSize.Y) - (0.5f * ThumbSz.Y);
+
+	// Active Fill runs strictly underneath the runner thumb gem with zero gap (defaults to TravelStart/TravelEnd when Inset < 0).
+	const float FillStartInset = (Style.SliderFillInset >= 0.0f && FMath::IsFinite(Style.SliderFillInset))
+		? FMath::Clamp(Style.SliderFillInset, 0.0f, FMath::Max(0.0f, TrackW * 0.45f))
+		: TravelStart;
+	const float FillEndInset = (Style.SliderFillInset >= 0.0f && FMath::IsFinite(Style.SliderFillInset))
+		? FMath::Clamp(Style.SliderFillInset, 0.0f, FMath::Max(0.0f, TrackW * 0.45f))
+		: TravelEnd;
+	const float FillStartX = SliderTopLeft.X + FillStartInset;
+	// Tuck the fill right edge cleanly behind the runner thumb's bevel (never crossing the central gem face).
+	const float FillEndX = FMath::Min(SliderTopLeft.X + SlotSize.X - FillEndInset, ThumbCenterX - (0.28f * ThumbSz.X));
+	const float FillW = FMath::Clamp(FillEndX - FillStartX, 0.0f, 4096.0f);
+	const float FillH = (Style.SliderFillHeight > KINDA_SMALL_NUMBER && FMath::IsFinite(Style.SliderFillHeight))
+		? FMath::Clamp(Style.SliderFillHeight, 1.0f, 64.0f)
+		: FMath::Clamp(BarThickness * 0.24f, 3.0f, 8.0f);
+	const float SafeOffY = FMath::IsFinite(Style.SliderFillOffsetY) ? FMath::Clamp(Style.SliderFillOffsetY, -64.0f, 64.0f) : 0.0f;
+	const float FillY = SliderTopLeft.Y + (0.5f * SlotSize.Y) - (0.5f * FillH) + SafeOffY;
+	const float CornerR = FMath::IsFinite(Style.SliderFillCornerRadius)
+		? FMath::Clamp(Style.SliderFillCornerRadius, 0.0f, FMath::Min(32.0f, FillH * 0.5f))
+		: 2.0f;
+
+	// Use Image draw type (matches Track & Thumb batching) so Fill never jumps ahead of Thumb on the same Canvas ZOrder.
+	FSlateBrush FillBrush;
+	FillBrush.DrawAs = ESlateBrushDrawType::Image;
+	FillBrush.ImageSize = FVector2D(FMath::Max(1.0f, FillW), FMath::Max(1.0f, FillH));
+	FillBrush.TintColor = FSlateColor(FLinearColor::White);
+	FillImg->SetBrush(FillBrush);
+	FillImg->SetColorAndOpacity(SimulateColorblind(UIForgeControllerPrivate::SanitizeLinearColor(Style.SliderFillColor), ColorblindMode));
+	(void)CornerR;
+
+	if (IsValid(TrackSlot))
+	{
+		TrackSlot->SetAnchors(FillAnchors);
+		TrackSlot->SetAlignment(FVector2D::ZeroVector);
+		TrackSlot->SetAutoSize(false);
+		TrackSlot->SetPosition(FVector2D(TrackX, TrackY));
+		TrackSlot->SetSize(FVector2D(TrackW, TrackH));
+	}
+	if (IsValid(FillSlot))
+	{
+		FillSlot->SetAnchors(FillAnchors);
+		FillSlot->SetAlignment(FVector2D::ZeroVector);
+		FillSlot->SetAutoSize(false);
+		FillSlot->SetPosition(FVector2D(FillStartX, FillY));
+		FillSlot->SetSize(FVector2D(FillW, FillH));
+	}
+	if (IsValid(ThumbSlot))
+	{
+		ThumbSlot->SetAnchors(FillAnchors);
+		ThumbSlot->SetAlignment(FVector2D::ZeroVector);
+		ThumbSlot->SetAutoSize(false);
+		ThumbSlot->SetPosition(FVector2D(ThumbLeftX, ThumbTopY));
+		ThumbSlot->SetSize(ThumbSz);
+	}
+
+	// Lockstep transform sync using SliderCenter pivot math so Scale/Rotate/Move keep Track, Fill & Thumb fused as one widget.
+	const FVector2D SliderCenter = SliderTopLeft + (0.5f * SlotSize);
+	auto SyncChildTransform = [&](UImage* ChildImg, const FVector2D& ChildTopLeft, const FVector2D& ChildSize)
+	{
+		FVector2D Pivot(0.5f, 0.5f);
+		if (ChildSize.X > 1.0f && ChildSize.Y > 1.0f)
+		{
+			const float PX = (SliderCenter.X - ChildTopLeft.X) / ChildSize.X;
+			const float PY = (SliderCenter.Y - ChildTopLeft.Y) / ChildSize.Y;
+			if (FMath::IsFinite(PX) && FMath::IsFinite(PY))
+			{
+				Pivot = FVector2D(FMath::Clamp(PX, -10.0f, 10.0f), FMath::Clamp(PY, -10.0f, 10.0f));
+			}
+		}
+		ChildImg->SetRenderTransformPivot(Pivot);
+		ChildImg->SetRenderTranslation(CurTrans);
+		ChildImg->SetRenderScale(CurScale);
+		ChildImg->SetRenderTransformAngle(CurAngle);
+		ChildImg->SetRenderOpacity(CurOpacity);
+	};
+
+	SyncChildTransform(TrackImg, FVector2D(TrackX, TrackY), FVector2D(TrackW, TrackH));
+	SyncChildTransform(FillImg, FVector2D(FillStartX, FillY), FVector2D(FillW, FillH));
+	SyncChildTransform(ThumbImg, FVector2D(ThumbLeftX, ThumbTopY), ThumbSz);
+
+	TrackImg->SetVisibility(ESlateVisibility::HitTestInvisible);
+	FillImg->SetVisibility((!Style.bEnableSliderActiveFill || !FMath::IsFinite(FillW) || FillW < 1.0f) ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	ThumbImg->SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
 void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry, const FUIForgeElementStyle& Style)
 {
 	if (HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) || IsTemplate() || IsEngineExitRequested() || IsGarbageCollecting())
@@ -3872,7 +5331,7 @@ void UUIForgeController::SyncFXLayersForElement(FUIForgeRegisteredWidget& Entry,
 			const FVector2D SafeStyleOffset(
 				FMath::IsFinite(Style.PositionOffset.X) ? FMath::Clamp(Style.PositionOffset.X, -4000.0f, 4000.0f) : 0.0f,
 				FMath::IsFinite(Style.PositionOffset.Y) ? FMath::Clamp(Style.PositionOffset.Y, -4000.0f, 4000.0f) : 0.0f);
-			const bool bCanvasNonStretched = (IsValid(BaseCanvasSlot) && !Entry.bIsStretchedCanvas);
+			const bool bCanvasNonStretched = (IsValid(BaseCanvasSlot) && (!Entry.bIsStretchedCanvas || Style.bOverrideAnchor));
 			const FVector2D SyncTrans = bCanvasNonStretched ? Entry.BaseRenderTranslation : (Entry.BaseRenderTranslation + SafeStyleOffset);
 			const FVector2D SyncScale(
 				FMath::Clamp(SafeScale.X * Entry.CurrentJuiceScale, 0.25f, 4.0f),
@@ -4088,8 +5547,9 @@ void UUIForgeController::HandleThemeChanged(UUIForgeThemeDataAsset* ChangedTheme
 
 void UUIForgeController::ApplyNineSlicePixels(FSlateBrush& Brush, UTexture2D* Texture, float LeftPx, float TopPx, float RightPx, float BottomPx)
 {
-	const float TexW = IsValid(Texture) ? FMath::Max(1.0f, static_cast<float>(Texture->GetSizeX())) : 1.0f;
-	const float TexH = IsValid(Texture) ? FMath::Max(1.0f, static_cast<float>(Texture->GetSizeY())) : 1.0f;
+	const FVector2D TrueSz = UIForgeControllerPrivate::GetTrueTextureSize(Texture);
+	const float TexW = TrueSz.X;
+	const float TexH = TrueSz.Y;
 
 	auto NormalizePx = [](float Px, float Dim) -> float
 	{
@@ -4148,6 +5608,11 @@ bool UUIForgeController::GetElementBaseText(FName ElementName, FText& OutText) c
 		if (Entry->bHasBaseTextState)
 		{
 			OutText = Entry->BaseText;
+			return true;
+		}
+		if (Entry->bHasBaseEditableTextState)
+		{
+			OutText = Entry->BaseEditableText;
 			return true;
 		}
 	}
@@ -4281,24 +5746,109 @@ FLinearColor UUIForgeController::SimulateColorblind(const FLinearColor& InColor,
 		C.A);
 }
 
-void UUIForgeController::PlayElementSound(USoundBase* Sound) const
+void UUIForgeController::SetEditorPreviewSoundHandler(FUIForgeEditorPreviewSoundDelegate InHandler)
+{
+	UIForgeControllerPrivate::GEditorPreviewSoundHandler = MoveTemp(InHandler);
+}
+
+void UUIForgeController::ClearEditorPreviewSoundHandler()
+{
+	UIForgeControllerPrivate::GEditorPreviewSoundHandler.Unbind();
+}
+
+void UUIForgeController::PlayElementSound(USoundBase* Sound, bool bApplyJitter) const
 {
 	if (!IsValid(Sound) || IsEngineExitRequested() || IsGarbageCollecting() || IsRunningCommandlet())
 	{
 		return;
 	}
 
+	if (IsValid(ActiveTheme) && !ActiveTheme->bEnableUIAudio)
+	{
+		return;
+	}
+
+	const float Vol = IsValid(ActiveTheme) ? FMath::Clamp(ActiveTheme->UIAudioVolume, 0.0f, 2.0f) : 1.0f;
+	const float Jitter = (bApplyJitter && IsValid(ActiveTheme)) ? FMath::Clamp(ActiveTheme->UIAudioPitchJitter, 0.0f, 0.25f) : 0.0f;
+	const float Pitch = (Jitter > KINDA_SMALL_NUMBER) ? (1.0f + FMath::FRandRange(-Jitter, Jitter)) : 1.0f;
+
 	UWorld* World = GetTickableGameObjectWorld();
-	if (!IsValid(World) || World->bIsTearingDown)
+	if (IsValid(World) && !World->bIsTearingDown && World->IsGameWorld())
+	{
+		UGameplayStatics::PlaySound2D(World, Sound, Vol, Pitch);
+		return;
+	}
+
+	if (GIsEditor && bAllowEditorAudioPreview && UIForgeControllerPrivate::GEditorPreviewSoundHandler.IsBound())
+	{
+		UIForgeControllerPrivate::GEditorPreviewSoundHandler.Execute(Sound, Vol, Pitch);
+	}
+}
+
+void UUIForgeController::PlayScreenOpenSound() const
+{
+	if (IsValid(ActiveTheme) && IsValid(ActiveTheme->ScreenOpenSound))
+	{
+		PlayElementSound(ActiveTheme->ScreenOpenSound.Get(), false);
+	}
+}
+
+void UUIForgeController::PlayScreenCloseSound() const
+{
+	if (IsValid(ActiveTheme) && IsValid(ActiveTheme->ScreenCloseSound))
+	{
+		PlayElementSound(ActiveTheme->ScreenCloseSound.Get(), false);
+	}
+}
+
+void UUIForgeController::StartScreenMusic()
+{
+	StopScreenMusic(false);
+	if (IsEngineExitRequested() || IsGarbageCollecting() || IsRunningCommandlet() || !IsValid(ActiveTheme))
+	{
+		return;
+	}
+	if (!ActiveTheme->bEnableUIAudio || !IsValid(ActiveTheme->ScreenMusic))
+	{
+		return;
+	}
+	UWorld* World = GetTickableGameObjectWorld();
+	if (!IsValid(World) || World->bIsTearingDown || !World->IsGameWorld())
 	{
 		return;
 	}
 
-	// Guard editor preview worlds so live designer clicks never trigger missing audio device crashes.
-	if (GIsEditor && !World->IsGameWorld())
+	const float MusicVol = FMath::Clamp(ActiveTheme->ScreenMusicVolume, 0.0f, 2.0f);
+	const float FadeSec = FMath::Clamp(ActiveTheme->ScreenMusicFadeSec, 0.0f, 4.0f);
+	UAudioComponent* Comp = UGameplayStatics::SpawnSound2D(World, ActiveTheme->ScreenMusic.Get(), MusicVol, 1.0f, 0.0f, nullptr, false, false);
+	if (IsValid(Comp))
 	{
-		return;
+		Comp->bIsUISound = true;
+		Comp->bAutoDestroy = !ActiveTheme->bLoopScreenMusic;
+		if (FadeSec > KINDA_SMALL_NUMBER)
+		{
+			Comp->FadeIn(FadeSec, MusicVol);
+		}
+		ActiveScreenMusicComponent = Comp;
+		ActiveScreenMusicAsset = ActiveTheme->ScreenMusic.Get();
 	}
+}
 
-	UGameplayStatics::PlaySound2D(World, Sound);
+void UUIForgeController::StopScreenMusic(bool bImmediate)
+{
+	if (IsValid(ActiveScreenMusicComponent) && !IsEngineExitRequested() && !IsGarbageCollecting() && UObjectInitialized())
+	{
+		const float FadeSec = (!bImmediate && IsValid(ActiveTheme)) ? FMath::Clamp(ActiveTheme->ScreenMusicFadeSec, 0.0f, 4.0f) : 0.0f;
+		ActiveScreenMusicComponent->bAutoDestroy = true;
+		if (FadeSec > KINDA_SMALL_NUMBER && ActiveScreenMusicComponent->IsPlaying())
+		{
+			ActiveScreenMusicComponent->FadeOut(FadeSec, 0.0f);
+		}
+		else
+		{
+			ActiveScreenMusicComponent->Stop();
+		}
+	}
+	ActiveScreenMusicComponent = nullptr;
+	ActiveScreenMusicAsset = nullptr;
 }

@@ -10,6 +10,7 @@
 #include "Styling/AppStyle.h"
 #include "Textures/SlateIcon.h"
 #include "ToolMenus.h"
+#include "UIForgeController.h"
 #include "UIForgeThemeDataAsset.h"
 #include "UIForgeThemeDetailsCustomization.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -52,11 +53,21 @@ void FUIForgeStudioEditorModule::StartupModule()
 			TEXT("UIForgeThemeDataAsset"),
 			FOnGetDetailCustomizationInstance::CreateStatic(&FUIForgeThemeDetailsCustomization::MakeInstance));
 		PropertyModule.NotifyCustomizationModuleChanged();
+
+		UUIForgeController::SetEditorPreviewSoundHandler(
+			FUIForgeEditorPreviewSoundDelegate::CreateLambda([](USoundBase* Sound, float /*Volume*/, float /*Pitch*/)
+			{
+				if (GEditor && IsValid(Sound) && !IsEngineExitRequested() && !IsGarbageCollecting() && GEditor->CanPlayEditorSound())
+				{
+					GEditor->PlayEditorSound(Sound);
+				}
+			}));
 	}
 }
 
 void FUIForgeStudioEditorModule::ShutdownModule()
 {
+	UUIForgeController::ClearEditorPreviewSoundHandler();
 	UToolMenus::UnRegisterStartupCallback(this);
 	UToolMenus::UnregisterOwner(this);
 

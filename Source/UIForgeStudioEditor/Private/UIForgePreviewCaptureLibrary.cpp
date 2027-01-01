@@ -8,10 +8,13 @@
 #include "Components/Button.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/CheckBox.h"
+#include "Components/EditableTextBox.h"
 #include "Components/Image.h"
 #include "Components/ProgressBar.h"
 #include "Components/SafeZone.h"
 #include "Components/SafeZoneSlot.h"
+#include "Components/Slider.h"
 #include "Components/TextBlock.h"
 #include "Editor.h"
 #include "Engine/Texture2D.h"
@@ -43,11 +46,13 @@
 #include "Styling/SlateColor.h"
 #include "Styling/SlateTypes.h"
 #include "TextureResource.h"
+#include "UIForgeBlueprintLibrary.h"
 #include "UIForgeController.h"
 #include "UIForgeShowcaseWidget.h"
 #include "UIForgeTemplateWidget.h"
 #include "UIForgeStudioEditorModule.h"
 #include "UIForgeThemeDataAsset.h"
+#include "UIForgeWidgetTreeHelper.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectHash.h"
@@ -1423,4 +1428,338 @@ int32 UUIForgePreviewCaptureLibrary::PopulateWidgetBlueprintFromTheme(
 	UE_LOG(LogUIForgeStudioEditor, Log, TEXT("PopulateWidgetBlueprintFromTheme: Spawned %d widget(s) in '%s' from '%s' (skipped %d existing, baked %d offset(s))."),
 		SpawnedCount, *WidgetBP->GetName(), *Theme->GetName(), SkippedExisting, BakedOffsetCount);
 	return SpawnedCount;
+}
+
+bool UUIForgePreviewCaptureLibrary::ResetWidgetBlueprintCanvas(UWidgetBlueprint* WidgetBP)
+{
+	if (!IsInGameThread() || IsEngineExitRequested() || IsGarbageCollecting() || !UObjectInitialized())
+	{
+		return false;
+	}
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree))
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("ResetWidgetBlueprintCanvas: Invalid WidgetBlueprint or WidgetTree."));
+		return false;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("ResetWidgetBlueprintCanvas: Refusing to mutate non-/Game/ package '%s'."), *WidgetBP->GetPathName());
+		return false;
+	}
+
+	FScopedTransaction Tx(NSLOCTEXT("UIForgePreviewCaptureLibrary", "ResetCanvasTx", "UI Forge: Reset Widget Blueprint Canvas"));
+	WidgetBP->Modify();
+	UWidgetTree* Tree = WidgetBP->WidgetTree;
+	Tree->Modify();
+
+	TArray<UWidget*> OldWidgets;
+	Tree->GetAllWidgets(OldWidgets);
+
+	// Construct the replacement root BEFORE tearing down old widgets so a construction failure leaves the tree intact.
+	const FName UniqueRootName = MakeUniqueObjectName(Tree, UCanvasPanel::StaticClass(), TEXT("RootCanvas"));
+	UCanvasPanel* RootCanvas = Tree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), UniqueRootName);
+	if (!IsValid(RootCanvas))
+	{
+		Tx.Cancel();
+		return false;
+	}
+
+	Tree->RootWidget = nullptr;
+	for (UWidget* OldW : OldWidgets)
+	{
+		if (IsValid(OldW) && OldW != RootCanvas)
+		{
+			OldW->Modify();
+			const FName OldName = OldW->GetFName();
+			Tree->RemoveWidget(OldW);
+			FUIForgeWidgetTreeHelper::NotifyWidgetRemoved(WidgetBP, OldName);
+			// Rename inside the same outer (transactional) so exact names can be reused cleanly while preserving Ctrl+Z Undo.
+			OldW->Rename(*MakeUniqueObjectName(Tree, OldW->GetClass(), TEXT("UIF_Removed")).ToString(), Tree, REN_DontCreateRedirectors);
+		}
+	}
+
+	// Ensure the fresh root owns the canonical "RootCanvas" name once old widgets are renamed away.
+	if (RootCanvas->GetFName() != FName(TEXT("RootCanvas")))
+	{
+		RootCanvas->Rename(TEXT("RootCanvas"), Tree, REN_DontCreateRedirectors);
+	}
+	Tree->RootWidget = RootCanvas;
+
+	FUIForgeWidgetTreeHelper::SyncMissingWidgetGuids(WidgetBP);
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBP);
+	WidgetBP->MarkPackageDirty();
+	return true;
+}
+
+UWidget* UUIForgePreviewCaptureLibrary::AddCanvasWidgetToBlueprint(
+	UWidgetBlueprint* WidgetBP,
+	FName WidgetName,
+	const FString& Kind,
+	FVector2D Position,
+	FVector2D Size,
+	int32 ZOrder,
+	FLinearColor Color,
+	const FString& TextValue,
+	int32 FontSize,
+	float NumericValue,
+	bool bFlag,
+	float CornerRadius)
+{
+	if (!IsInGameThread() || IsEngineExitRequested() || IsGarbageCollecting() || !UObjectInitialized())
+	{
+		return nullptr;
+	}
+	if (!IsValid(WidgetBP) || !IsValid(WidgetBP->WidgetTree) || WidgetName.IsNone())
+	{
+		return nullptr;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("AddCanvasWidgetToBlueprint: Refusing to mutate non-/Game/ package '%s'."), *WidgetBP->GetPathName());
+		return nullptr;
+	}
+	if (!FUIForgeWidgetTreeHelper::IsValidBlueprintWidgetName(WidgetName.ToString()))
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("AddCanvasWidgetToBlueprint: Invalid widget name '%s'."), *WidgetName.ToString());
+		return nullptr;
+	}
+
+	const FString CleanKind = Kind.TrimStartAndEnd().ToLower();
+	const bool bKnownKind = (CleanKind == TEXT("image") || CleanKind == TEXT("border") || CleanKind == TEXT("panel")
+		|| CleanKind == TEXT("button") || CleanKind == TEXT("text") || CleanKind == TEXT("bar") || CleanKind == TEXT("progressbar")
+		|| CleanKind == TEXT("slider") || CleanKind == TEXT("checkbox") || CleanKind == TEXT("textinput") || CleanKind == TEXT("editabletextbox"));
+	if (!bKnownKind)
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("AddCanvasWidgetToBlueprint: Unknown kind '%s'."), *Kind);
+		return nullptr;
+	}
+
+	UWidgetTree* Tree = WidgetBP->WidgetTree;
+	if (IsValid(Tree->FindWidget(WidgetName)) || StaticFindObjectFast(UObject::StaticClass(), Tree, WidgetName) != nullptr)
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("AddCanvasWidgetToBlueprint: Name '%s' already exists in '%s'."), *WidgetName.ToString(), *WidgetBP->GetName());
+		return nullptr;
+	}
+
+	const FLinearColor SafeColor = UIForgeCapturePrivate::SanitizeLinearColor(Color, FLinearColor::White);
+	const FVector2D SafePos(
+		FMath::IsFinite(Position.X) ? FMath::Clamp(Position.X, -8000.0f, 8000.0f) : 0.0f,
+		FMath::IsFinite(Position.Y) ? FMath::Clamp(Position.Y, -8000.0f, 8000.0f) : 0.0f);
+	const FVector2D SafeSize(
+		FMath::IsFinite(Size.X) ? FMath::Clamp(Size.X, 1.0f, 4096.0f) : 100.0f,
+		FMath::IsFinite(Size.Y) ? FMath::Clamp(Size.Y, 1.0f, 4096.0f) : 40.0f);
+	const float SafeNumeric = FMath::IsFinite(NumericValue) ? NumericValue : 0.0f;
+	const float SafeCorner = FMath::IsFinite(CornerRadius) ? FMath::Clamp(CornerRadius, 0.0f, 512.0f) : 0.0f;
+
+	FScopedTransaction Tx(NSLOCTEXT("UIForgePreviewCaptureLibrary", "AddCanvasWidgetTx", "UI Forge: Add Canvas Widget"));
+	WidgetBP->Modify();
+	Tree->Modify();
+
+	UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(Tree->RootWidget);
+	if (!IsValid(RootCanvas))
+	{
+		RootCanvas = UIForgeCapturePrivate::FindOrCreateRootCanvas(Tree);
+	}
+	if (!IsValid(RootCanvas))
+	{
+		Tx.Cancel();
+		return nullptr;
+	}
+	RootCanvas->Modify();
+
+	UWidget* NewWidget = nullptr;
+
+	if (CleanKind == TEXT("image"))
+	{
+		NewWidget = Tree->ConstructWidget<UImage>(UImage::StaticClass(), WidgetName);
+	}
+	else if (CleanKind == TEXT("border") || CleanKind == TEXT("panel"))
+	{
+		UBorder* Bdr = Tree->ConstructWidget<UBorder>(UBorder::StaticClass(), WidgetName);
+		if (IsValid(Bdr))
+		{
+			FSlateBrush Brush;
+			if (SafeCorner > 0.0f)
+			{
+				Brush.DrawAs = ESlateBrushDrawType::RoundedBox;
+				Brush.OutlineSettings.CornerRadii = FVector4(SafeCorner, SafeCorner, SafeCorner, SafeCorner);
+				Brush.OutlineSettings.RoundingType = ESlateBrushRoundingType::FixedRadius;
+				Brush.OutlineSettings.Width = 0.0f;
+			}
+			else
+			{
+				Brush.DrawAs = ESlateBrushDrawType::Box;
+			}
+			Brush.TintColor = FSlateColor(SafeColor);
+			Bdr->SetBrush(Brush);
+			Bdr->SetBrushColor(FLinearColor::White);
+			NewWidget = Bdr;
+		}
+	}
+	else if (CleanKind == TEXT("button"))
+	{
+		NewWidget = Tree->ConstructWidget<UButton>(UButton::StaticClass(), WidgetName);
+	}
+	else if (CleanKind == TEXT("text"))
+	{
+		UTextBlock* TB = Tree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), WidgetName);
+		if (IsValid(TB))
+		{
+			TB->SetText(FText::FromString(TextValue));
+			FSlateFontInfo FontInfo = TB->GetFont();
+			FontInfo.Size = static_cast<float>(FMath::Clamp(FontSize, 6, 140));
+			FontInfo.TypefaceFontName = bFlag ? FName(TEXT("Regular")) : FName(TEXT("Bold"));
+			FontInfo.OutlineSettings.OutlineSize = (FontSize >= 24) ? 2 : 1;
+			FontInfo.OutlineSettings.OutlineColor = FLinearColor(0.015f, 0.02f, 0.035f, 0.96f);
+			TB->SetFont(FontInfo);
+			TB->SetColorAndOpacity(FSlateColor(SafeColor));
+			TB->SetShadowOffset(FVector2D(0.0f, 2.0f));
+			TB->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
+			const int32 JustInt = FMath::Clamp(FMath::RoundToInt(SafeNumeric), 0, 2);
+			const ETextJustify::Type Just = (JustInt == 1) ? ETextJustify::Center : ((JustInt == 2) ? ETextJustify::Right : ETextJustify::Left);
+			TB->SetJustification(Just);
+			TB->SetAutoWrapText(SafeCorner > 0.5f);
+			NewWidget = TB;
+		}
+	}
+	else if (CleanKind == TEXT("bar") || CleanKind == TEXT("progressbar"))
+	{
+		UProgressBar* PB = Tree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), WidgetName);
+		if (IsValid(PB))
+		{
+			FProgressBarStyle BarStyle = PB->GetWidgetStyle();
+			FSlateBrush DarkBg;
+			DarkBg.DrawAs = ESlateBrushDrawType::Box;
+			DarkBg.TintColor = FSlateColor(FLinearColor(0.03f, 0.038f, 0.062f, 0.96f));
+			BarStyle.SetBackgroundImage(DarkBg);
+			PB->SetWidgetStyle(BarStyle);
+			PB->SetPercent(FMath::Clamp(SafeNumeric, 0.0f, 1.0f));
+			NewWidget = PB;
+		}
+	}
+	else if (CleanKind == TEXT("slider"))
+	{
+		USlider* Sld = Tree->ConstructWidget<USlider>(USlider::StaticClass(), WidgetName);
+		if (IsValid(Sld))
+		{
+			Sld->SetMinValue(0.0f);
+			Sld->SetMaxValue(1.0f);
+			Sld->SetValue(FMath::Clamp(SafeNumeric, 0.0f, 1.0f));
+			NewWidget = Sld;
+		}
+	}
+	else if (CleanKind == TEXT("checkbox"))
+	{
+		UCheckBox* CB = Tree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(), WidgetName);
+		if (IsValid(CB))
+		{
+			CB->SetIsChecked(bFlag);
+			NewWidget = CB;
+		}
+	}
+	else if (CleanKind == TEXT("textinput") || CleanKind == TEXT("editabletextbox"))
+	{
+		UEditableTextBox* Inp = Tree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(), WidgetName);
+		if (IsValid(Inp))
+		{
+			Inp->SetText(FText::FromString(TextValue));
+			Inp->SetHintText(FText::FromString(TEXT("Enter text...")));
+			NewWidget = Inp;
+		}
+	}
+
+	if (!IsValid(NewWidget))
+	{
+		Tx.Cancel();
+		return nullptr;
+	}
+
+	if (UCanvasPanelSlot* CanvasSlot = RootCanvas->AddChildToCanvas(NewWidget))
+	{
+		CanvasSlot->SetAnchors(FAnchors(0.0f, 0.0f, 0.0f, 0.0f));
+		CanvasSlot->SetAlignment(FVector2D(0.0f, 0.0f));
+		CanvasSlot->SetPosition(SafePos);
+		CanvasSlot->SetSize(SafeSize);
+		CanvasSlot->SetZOrder(ZOrder);
+		CanvasSlot->SetAutoSize(false);
+	}
+
+	FUIForgeWidgetTreeHelper::SyncMissingWidgetGuids(WidgetBP);
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBP);
+	WidgetBP->MarkPackageDirty();
+	return NewWidget;
+}
+
+bool UUIForgePreviewCaptureLibrary::CaptureWidgetBlueprintWithThemeToPNG(
+	UWidgetBlueprint* WidgetBP,
+	UUIForgeThemeDataAsset* Theme,
+	const FString& OutputPNGPath,
+	int32 Width,
+	int32 Height)
+{
+	if (!IsInGameThread() || IsEngineExitRequested() || IsGarbageCollecting() || !UObjectInitialized())
+	{
+		return false;
+	}
+
+	if (Width < 16 || Width > 2048 || Height < 16 || Height > 2048)
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("CaptureWidgetBlueprintWithThemeToPNG: Dimensions %dx%d out of 16..2048 range."), Width, Height);
+		return false;
+	}
+
+	FString SafeOutputPath;
+	if (!IsValid(WidgetBP) || !UIForgeCapturePrivate::SanitizeOutputPNGPath(OutputPNGPath, SafeOutputPath))
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("CaptureWidgetBlueprintWithThemeToPNG: Invalid WidgetBP or unsafe PNG path '%s'."), *OutputPNGPath);
+		return false;
+	}
+
+	UClass* GenClass = WidgetBP->GeneratedClass.Get();
+	if (!IsValid(GenClass) || !GenClass->IsChildOf(UUserWidget::StaticClass())
+		|| GenClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("CaptureWidgetBlueprintWithThemeToPNG: '%s' has no valid concrete UUserWidget GeneratedClass."), *WidgetBP->GetName());
+		return false;
+	}
+
+	UWorld* World = UIForgeCapturePrivate::ResolveEditorOrGameWorld();
+	if (!IsValid(World) || World->bIsTearingDown)
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("CaptureWidgetBlueprintWithThemeToPNG: No valid editor/game world."));
+		return false;
+	}
+
+	// Flush async texture & shader compilation BEFORE CreateWidget/ApplyUIForgeTheme so 9-slices and FontMaterials render complete on Capture #1.
+	UIForgeCapturePrivate::FlushPendingCompilation();
+
+	TStrongObjectPtr<UUserWidget> Widget(CreateWidget<UUserWidget>(World, GenClass));
+	if (!Widget.IsValid())
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("CaptureWidgetBlueprintWithThemeToPNG: CreateWidget failed for '%s'."), *WidgetBP->GetName());
+		return false;
+	}
+
+	// Realize Slate widget before ticking so GetCachedGeometry() is valid if needed.
+	Widget->TakeWidget();
+
+	TStrongObjectPtr<UUIForgeController> Ctrl;
+	if (IsValid(Theme))
+	{
+		Ctrl.Reset(UUIForgeBlueprintLibrary::ApplyUIForgeTheme(Widget.Get(), Theme, true));
+		if (Ctrl.IsValid())
+		{
+			Ctrl->Tick(0.25f);
+		}
+	}
+
+	const bool bOk = CaptureUserWidgetToPNG(Widget.Get(), SafeOutputPath, Width, Height);
+
+	if (Ctrl.IsValid())
+	{
+		Ctrl->Unbind();
+		Ctrl.Reset();
+	}
+	Widget->MarkAsGarbage();
+	return bOk;
 }

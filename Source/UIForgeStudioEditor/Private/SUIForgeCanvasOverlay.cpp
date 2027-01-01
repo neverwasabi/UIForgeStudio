@@ -980,21 +980,18 @@ FReply SUIForgeCanvasOverlay::OnPreviewMouseButtonDown(const FGeometry& MyGeomet
 
 	auto BeginDragForRect = [this, &LocalPos](FName TargetName, const FUIForgeCanvasElementRect& SelRect, EDragMode HitMode) -> FReply
 	{
-		// Pull freshest offset/size immediately so click #1 drags cleanly without jumping.
-		if (TargetName != DragElementName || CurrentKnownSize.X < 1.0)
+		// Always pull freshest live offset/size so repeated drags, SpinBox edits & Ctrl+Z never jump from stale metrics.
+		FVector2D FreshOffset = FVector2D::ZeroVector;
+		FVector2D FreshSize = FVector2D::ZeroVector;
+		if (OnQueryDragMetrics.IsBound() && OnQueryDragMetrics.Execute(TargetName, FreshOffset, FreshSize))
 		{
-			FVector2D FreshOffset = FVector2D::ZeroVector;
-			FVector2D FreshSize = FVector2D::ZeroVector;
-			if (OnQueryDragMetrics.IsBound() && OnQueryDragMetrics.Execute(TargetName, FreshOffset, FreshSize))
-			{
-				CurrentKnownOffset = FreshOffset;
-				CurrentKnownSize = FreshSize;
-			}
-			else
-			{
-				CurrentKnownOffset = FVector2D::ZeroVector;
-				CurrentKnownSize = SelRect.Size;
-			}
+			CurrentKnownOffset = FreshOffset;
+			CurrentKnownSize = FreshSize;
+		}
+		else
+		{
+			CurrentKnownOffset = FVector2D::ZeroVector;
+			CurrentKnownSize = SelRect.Size;
 		}
 
 		ActiveDragMode = HitMode;

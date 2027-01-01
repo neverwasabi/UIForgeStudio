@@ -19,6 +19,7 @@
 #include "Widgets/Layout/Anchors.h"
 #include "UIForgeTypes.generated.h"
 
+class UFont;
 class UMaterialInterface;
 class USizeBox;
 class USoundBase;
@@ -596,6 +597,32 @@ struct UIFORGESTUDIO_API FUIForgeElementStyle
 	FLinearColor OutlineColor = FLinearColor(0.01f, 0.015f, 0.03f, 0.96f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "05. Text Styling (TextBlock)",
+		meta = (ToolTip = "Optional custom UFont asset applied to UTextBlock widgets (leave empty to keep the widget's existing font)."))
+	TObjectPtr<UFont> FontObject = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "05. Text Styling (TextBlock)",
+		meta = (ToolTip = "Optional typeface name inside FontObject (leave None for single-face fonts or default)."))
+	FName TypefaceName = NAME_None;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "05. Text Styling (TextBlock)",
+		meta = (ToolTip = "Optional MD_UI material applied as FSlateFontInfo::FontMaterial (e.g., vertical gold gradient)."))
+	TObjectPtr<UMaterialInterface> FontMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "05. Text Styling (TextBlock)",
+		meta = (ToolTip = "When enabled, overrides the TextBlock's drop shadow offset and color."))
+	bool bOverrideTextShadow = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "05. Text Styling (TextBlock)",
+		meta = (EditCondition = "bOverrideTextShadow", ClampMin = "-32.0", ClampMax = "32.0",
+			ToolTip = "Drop shadow offset in pixels applied when bOverrideTextShadow is enabled."))
+	FVector2D ShadowOffset = FVector2D(0.0f, 3.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "05. Text Styling (TextBlock)",
+		meta = (EditCondition = "bOverrideTextShadow",
+			ToolTip = "Drop shadow color and opacity applied when bOverrideTextShadow is enabled."))
+	FLinearColor ShadowColor = FLinearColor(0.02f, 0.03f, 0.06f, 0.92f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "05. Text Styling (TextBlock)",
 		meta = (ToolTip = "When enabled, overrides horizontal text justification on UTextBlock widgets."))
 	bool bOverrideJustification = false;
 
@@ -620,6 +647,62 @@ struct UIFORGESTUDIO_API FUIForgeElementStyle
 		meta = (TitleProperty = "LayerName",
 			ToolTip = "Stackable runtime FX layers (material overlays, glow sprites, sheen sweeps, wave distortion, pulse/shake/orbit animations)."))
 	TArray<FUIForgeFXLayer> FXLayers;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (ToolTip = "Spawns a click-through (HitTestInvisible) live active fill strip inside a USlider's track groove that dynamically resizes from 0% to 100% as the thumb is dragged."))
+	bool bEnableSliderActiveFill = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (EditCondition = "bEnableSliderActiveFill",
+			ToolTip = "Color tint applied to the live USlider active fill bar (automatically swaps per Theme/Skin)."))
+	FLinearColor SliderFillColor = FLinearColor(1.0f, 0.72f, 0.24f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (ToolTip = "Optional UTextBlock element name (e.g. Txt_VolVal) updated live whenever this USlider's value changes in TEST mode or in game."))
+	FName LinkedValueTextElement = NAME_None;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (ToolTip = "Format string used when updating LinkedValueTextElement ({0} = integer percentage 0..100, e.g. '{0}%' or 'POWER {0}%')."))
+	FString SliderValueFormat = TEXT("{0}%");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (EditCondition = "bEnableSliderActiveFill", ClampMin = "0.0", ClampMax = "64.0", UIMin = "0.0", UIMax = "32.0",
+			ToolTip = "Active fill bar thickness in Slate px. 0 = Auto-scale cleanly from slider track thickness."))
+	float SliderFillHeight = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (EditCondition = "bEnableSliderActiveFill", ClampMin = "-1.0", ClampMax = "256.0", UIMin = "-1.0", UIMax = "128.0",
+			ToolTip = "Left/right horizontal inset of the active fill bar from the track ends in px. -1 = Auto from track 9-slice border."))
+	float SliderFillInset = -1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (EditCondition = "bEnableSliderActiveFill", ClampMin = "-64.0", ClampMax = "64.0", UIMin = "-24.0", UIMax = "24.0",
+			ToolTip = "Vertical fine-tune offset (px) for seating the active fill bar inside custom slider track art."))
+	float SliderFillOffsetY = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (EditCondition = "bEnableSliderActiveFill", ClampMin = "0.0", ClampMax = "32.0", UIMin = "0.0", UIMax = "16.0",
+			ToolTip = "Corner rounding radius (px) for the active fill bar."))
+	float SliderFillCornerRadius = 2.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (ClampMin = "0.25", ClampMax = "3.0", UIMin = "0.5", UIMax = "2.5",
+			ToolTip = "Scale multiplier applied to the USlider runner thumb sprite relative to track height."))
+	float SliderThumbScale = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (ClampMin = "-1.0", ClampMax = "256.0", UIMin = "-1.0", UIMax = "128.0",
+			ToolTip = "Left stop inset (px) where the slider runner begins at 0%. -1 = Auto from track cap/thumb."))
+	float SliderTravelStart = -1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Slider)",
+		meta = (ClampMin = "-1.0", ClampMax = "256.0", UIMin = "-1.0", UIMax = "128.0",
+			ToolTip = "Right stop inset (px) where the slider runner finishes at 100%. -1 = Mirror SliderTravelStart."))
+	float SliderTravelEnd = -1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "06. Interactive Controls (Text Input)",
+		meta = (ToolTip = "Inner text padding (X = Left/Right px, Y = Top/Bottom px) for UEditableTextBox. Use -1 on either axis for automatic 9-slice inner-well padding."))
+	FVector2D InputTextPadding = FVector2D(-1.0, -1.0);
 };
 
 /**
@@ -702,6 +785,64 @@ struct UIFORGESTUDIO_API FUIForgeRegisteredWidget
 	UPROPERTY()
 	FProgressBarStyle BaseProgressBarStyle;
 
+	bool bHasBaseCheckBoxState = false;
+
+	UPROPERTY()
+	FCheckBoxStyle BaseCheckBoxStyle;
+
+	bool bHasBaseSliderState = false;
+
+	UPROPERTY()
+	FSliderStyle BaseSliderStyle;
+
+	FLinearColor BaseSliderBarColor = FLinearColor::White;
+	FLinearColor BaseSliderHandleColor = FLinearColor::White;
+	float LastSliderNormalizedValue = -1.0f;
+	bool bHasSliderLiveCache = false;
+	FVector2D LastSliderPos = FVector2D::ZeroVector;
+	FVector2D LastSliderSize = FVector2D::ZeroVector;
+	FVector2D LastSliderTrans = FVector2D::ZeroVector;
+	FVector2D LastSliderScale = FVector2D(1.0f, 1.0f);
+	float LastSliderAngle = 0.0f;
+	float LastSliderOpacity = 1.0f;
+	int32 LastSliderZOrder = MIN_int32;
+	int32 LastSliderTrackVisualState = -1;
+
+	UPROPERTY()
+	FSlateBrush CachedSliderTrackNormalBrush;
+
+	UPROPERTY()
+	FSlateBrush CachedSliderTrackHoveredBrush;
+
+	UPROPERTY()
+	FSlateBrush CachedSliderTrackDisabledBrush;
+
+	UPROPERTY()
+	FSlateBrush CachedSliderThumbNormalBrush;
+
+	UPROPERTY()
+	FSlateBrush CachedSliderThumbHoveredBrush;
+
+	UPROPERTY()
+	FSlateBrush CachedSliderThumbDisabledBrush;
+
+	bool bWasCheckBoxChecked = false;
+	bool bHasCheckBoxAudioInit = false;
+	bool bWasControlHovered = false;
+	bool bWasTextBoxFocused = false;
+	float LastSliderAudioNorm = -1.0f;
+	double LastSliderAudioTimeSec = -10.0;
+
+	bool bHasBaseEditableTextState = false;
+
+	UPROPERTY()
+	FEditableTextBoxStyle BaseEditableTextBoxStyle;
+
+	UPROPERTY()
+	FText BaseEditableText;
+
+	bool bEditableTextWasOverridden = false;
+
 	bool bHasBaseTextState = false;
 
 	UPROPERTY()
@@ -712,6 +853,9 @@ struct UIFORGESTUDIO_API FUIForgeRegisteredWidget
 
 	UPROPERTY()
 	FSlateFontInfo BaseFontInfo;
+
+	FVector2D BaseShadowOffset = FVector2D::ZeroVector;
+	FLinearColor BaseShadowColor = FLinearColor::Transparent;
 
 	UPROPERTY()
 	TEnumAsByte<ETextJustify::Type> BaseJustification = ETextJustify::Left;

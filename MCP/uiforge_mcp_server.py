@@ -237,7 +237,9 @@ def uiforge_set_element_style(
 
     Supports all v2.9.0 fields: layout/transform, TintColor, HueShift (-180..180), Saturation (0..2),
     Brightness (0.2..2.0), bLocked, TextJustification, bOverrideAutoWrapText, bAutoWrapText,
-    bAutoShrinkText, nine_slice_px, material_fx, 8 sprites (IdleSprite, HoveredSprite, PressedSprite,
+    bAutoShrinkText, FontObject (UFont path or "" to clear), TypefaceName, FontMaterial (MD_UI path or "" to clear),
+    bOverrideTextShadow, ShadowOffset ({x, y} in -32..32), ShadowColor, nine_slice_px, material_fx,
+    8 sprites (IdleSprite, HoveredSprite, PressedSprite,
     DisabledSprite, ActiveSprite, ActiveHoveredSprite, ActivePressedSprite, ActiveDisabledSprite),
     4 materials (IdleMaterial, HoveredMaterial, PressedMaterial, ActiveMaterial), audio, accessibility,
     and FXLayers (incl. negative inward OverlayPadding [-256..512] and OverlayCornerRadius [0.0..0.5]).
@@ -1060,8 +1062,16 @@ TOOL_DEFS: list[dict[str, Any]] = [
                         "material_fx ({enabled, WaveAmplitude, LiquidSpeed, GlowIntensity, FrothDensity, BorderThickness, BevelRadius, TintColor}), "
                         "bOverrideJuice, HoverScale, PressScale, IdlePulseAmplitude, IdlePulseSpeed, "
                         "bOverrideText, TextOverride, bOverrideTextColor, TextColor, bOverrideFontSize, FontSize, "
-                        "bOverrideTextOutline, OutlineSize, OutlineColor, bOverrideJustification, TextJustification (Left|Center|Right), "
+                        "bOverrideTextOutline, OutlineSize, OutlineColor, FontObject (UFont path or \"\" to clear), "
+                        "TypefaceName, FontMaterial (MD_UI material path or \"\" to clear), "
+                        "bOverrideTextShadow (bool), ShadowOffset ({x, y} in -32..32), ShadowColor ({r, g, b, a}), "
+                        "bOverrideJustification, TextJustification (Left|Center|Right), "
                         "bOverrideAutoWrapText, bAutoWrapText, bAutoShrinkText, "
+                        "interactive controls (bEnableSliderActiveFill, SliderFillColor, SliderFillHeight [0..64], "
+                        "SliderFillInset [-1..256], SliderFillOffsetY [-64..64], SliderFillCornerRadius [0..32], "
+                        "SliderThumbScale [0.25..3.0], SliderTravelStart [-1..256], SliderTravelEnd [-1..256], "
+                        "LinkedValueTextElement, SliderValueFormat, "
+                        "InputTextPadding ({x, y}, -1=Auto)), "
                         "audio ({HoveredSound, PressedSound, LockedClickSound}), "
                         "accessibility ({bEnableFocusRing, FocusRingColor, bEnableDoubleTapGuard, DoubleTapCooldownSec, bAutoWrapText, bAutoShrinkText}), "
                         "and FXLayers (incl. CustomMotionRecipe, bIsOverlayEffect, negative inward OverlayPadding [-256..512], "

@@ -28,6 +28,7 @@ class UMaterialInstanceDynamic;
 class UUIForgeController;
 class UUIForgeMCPEditorSubsystem;
 class UUIForgeThemeDataAsset;
+class USoundBase;
 class UUserWidget;
 class UWidgetBlueprint;
 class UWidgetTree;
@@ -170,6 +171,10 @@ private:
 	TSharedRef<SWidget> BuildThemeSheetPreviewWidget(UUIForgeThemeDataAsset* SheetTheme);
 	void RebuildWidgetTreeList();
 	void RebuildSelectedElementInspector();
+	void BuildInspectorTextTypographyRows(
+		TSharedRef<SVerticalBox> TextCardBody,
+		TWeakPtr<SUIForgeThemePreviewTab> WeakSelf,
+		const FUIForgeElementStyle* Style);
 	void BuildInspectorQuickSwapSection(
 		const TWeakPtr<SUIForgeThemePreviewTab>& WeakSelf,
 		const FUIForgeElementStyle* Style,
@@ -194,6 +199,8 @@ private:
 	void RebuildThemesPanel();
 	void RebuildMaterialSwatches();
 	void RefreshCanvasOverlayRects();
+	void RequestOverlayRectRefresh(int32 Frames = 2) { OverlayRectRefreshFrames = FMath::Max(OverlayRectRefreshFrames, Frames); }
+	bool DoesSelectedElementHaveMotionFX() const;
 	void RefreshDiagnostics();
 	void CaptureSessionSnapshot();
 	void ClearBeforeToggleBackup();
@@ -239,6 +246,9 @@ private:
 	FReply HandleBuildFromThemeClicked();
 
 	// Menu Builders & Helpers
+	TSharedRef<SWidget> BuildScreenContextMenuContent();
+	TSharedRef<SWidget> BuildSkinContextMenuContent();
+	TSharedRef<SWidget> BuildEventSkinCanvasStrip();
 	TSharedRef<SWidget> BuildThemeActionsMenuContent();
 	TSharedRef<SWidget> BuildGuidesMenuContent();
 	TSharedRef<SWidget> BuildQAMenuContent();
@@ -274,6 +284,11 @@ private:
 	void SwitchLeftDrawerTab(int32 TabIndex);
 	void SelectUIProject(const FString& ProjectRootPath);
 	void SelectProjectVariant(const FString& VariantName);
+	UUIForgeThemeDataAsset* ResolveMatchingDefaultTheme() const;
+	void RefreshHasMatchingDefaultTheme();
+	void ApplyLivePreviewThemeOnly(UUIForgeThemeDataAsset* DisplayTheme);
+	void SetCompareDefaultSkin(bool bEnable);
+	void ExitCompareDefaultSkinIfActive(bool bRestoreLiveDisplay = true);
 
 	// Utilities
 	void SwitchCanvasScreen(EUIForgeStudioMode NewMode);
@@ -304,6 +319,11 @@ private:
 	FReply HandleSwapActiveInactiveSpritesClicked();
 	FString GetSelectedSoundPath(int32 SlotIndex) const;
 	void OnSelectedSoundPicked(const FAssetData& AssetData, int32 SlotIndex);
+	FString GetThemeAudioPath(int32 SlotIndex) const;
+	void OnThemeAudioPicked(const FAssetData& AssetData, int32 SlotIndex);
+	void AuditionSound(USoundBase* Sound, bool bAsMusicLoop = false);
+	void StopStudioMusicPreview();
+	TSharedRef<SWidget> BuildScreenAudioCard(const TWeakPtr<SUIForgeThemePreviewTab>& WeakSelf);
 
 	// Helpers
 	bool IsShowcaseActive() const;
@@ -329,6 +349,7 @@ private:
 
 	// Action handlers
 	FReply HandleImportPNGClicked();
+	FReply HandleImportFontClicked();
 	FReply HandleOpenThemeSheetClicked(FString ObjectPath);
 	FReply HandleSyncWidgetsClicked();
 	FReply HandleNewScreenClicked();
@@ -450,7 +471,13 @@ private:
 	int32 AddWidgetStaggerIndex = 0;
 
 	// Assets drawer mode, scope, pagination & AssetRegistry cache
-	bool bAssetsShowSprites = false;
+	enum class EUIForgeAssetLibraryTab : uint8
+	{
+		Materials = 0,
+		Sprites   = 1,
+		Audio     = 2
+	};
+	EUIForgeAssetLibraryTab ActiveAssetTab = EUIForgeAssetLibraryTab::Materials;
 	EUIForgeAssetScope ActiveAssetScope = EUIForgeAssetScope::Plugin;
 	bool bApplySpriteAsPrimary = true;
 	int32 AssetsPageIndex = 0;
@@ -460,10 +487,15 @@ private:
 	bool bShowingThemeSheetOverlay = false;
 	TArray<FString> CachedMaterialPaths;
 	TArray<FString> CachedTexturePaths;
+	TArray<FString> CachedAudioPaths;
 	bool bMaterialCacheValid = false;
 	bool bTextureCacheValid = false;
+	bool bAudioCacheValid = false;
 	EUIForgeAssetScope CachedMaterialScope = EUIForgeAssetScope::Plugin;
 	EUIForgeAssetScope CachedTextureScope = EUIForgeAssetScope::Plugin;
+	EUIForgeAssetScope CachedAudioScope = EUIForgeAssetScope::Plugin;
+	bool bMusicPreviewPlaying = false;
+	FString ActivePreviewMusicPath;
 
 	// Track extra canvas-registered elements so we never overwrite explicit bindings repeatedly
 	TSet<FName> ExtraRegisteredElements;
@@ -477,6 +509,13 @@ private:
 	TWeakPtr<SWindow> ActiveOverlayModalWindow;
 	TWeakPtr<SWindow> ActiveSavePresetModalWindow;
 	TWeakPtr<SWindow> ActiveLinkScreenModalWindow;
+	TWeakPtr<SWindow> ActiveDuplicateVariantModalWindow;
+
+	// Non-destructive Compare Default skin pointers (GC-traced; PreviewTheme itself is never mutated)
+	TObjectPtr<UUIForgeThemeDataAsset> SavedVariantThemeBeforeCompare = nullptr;
+	TObjectPtr<UUIForgeThemeDataAsset> ActiveCompareDefaultTheme = nullptr;
+	bool bComparingDefaultSkin = false;
+	bool bHasMatchingDefaultTheme = false;
 
 	// Pre-mutation transactions held during live drags & inline edits
 	TUniquePtr<FScopedTransaction> PendingColorTx;
@@ -523,8 +562,8 @@ private:
 	bool bNeedsAIBridgeRefresh = false;
 	bool bSuppressNextInspectorRebuild = false;
 
-	// Overlay rect throttling state (avoids unconditional per-frame WidgetTree walks when idle)
-	bool bNeedsOverlayRectRefresh = true;
+	// Overlay rect throttling state (multi-frame post-layout countdown + live drag/motion tracking)
+	int32 OverlayRectRefreshFrames = 2;
 	FVector2D LastOverlayAbsSize = FVector2D::ZeroVector;
 	FVector2D LastOverlayCanvasDims = FVector2D::ZeroVector;
 	FVector2D LastOverlayPan = FVector2D::ZeroVector;

@@ -20,11 +20,14 @@ This document describes the MCP tool workflow, all **45** loopback HTTP bridge r
 
 ## 2. Shipped v2.9.0 Plugin Assets (Verified Disk Counts)
 
-Total shipped files under `Content/`: **225** (`224` `.uasset` + `1` `.umap` `L_UIF_Showcase.umap`). Zero `/Game/` hard references and zero game-specific screens or assets.
+Total shipped files under `Content/`: **266** (`265` `.uasset` + `1` `.umap` `L_UIF_Showcase.umap`). Zero `/Game/` hard references and zero game-specific screens or assets.
 
-- **`Content/Demo/` (10 files: `9` `.uasset` + `1` `.umap`)**:
+- **`Content/Demo/` (13 files: `12` `.uasset` + `1` `.umap`)**:
   - `WBP_UIF_Showcase` + `L_UIF_Showcase.umap`
-  - **8 Starter Demo Themes** (read-only by default unless `allow_plugin_content: true`):
+  - **11 Starter Demo Themes** (read-only by default unless `allow_plugin_content: true`):
+    - `/UIForgeStudio/Demo/DA_UIF_Theme_DarkFantasy_Flame`
+    - `/UIForgeStudio/Demo/DA_UIF_Theme_DarkFantasy_Frost`
+    - `/UIForgeStudio/Demo/DA_UIF_Theme_DarkFantasy_Void`
     - `/UIForgeStudio/Demo/DA_UIF_Theme_QuickStart_Simple`
     - `/UIForgeStudio/Demo/DA_UIF_Theme_NeonCyber2026`
     - `/UIForgeStudio/Demo/DA_UIF_Theme_LiquidGlass`
@@ -38,16 +41,17 @@ Total shipped files under `Content/`: **225** (`224` `.uasset` + `1` `.umap` `L_
   - `/UIForgeStudio/Templates/WBP_UIF_Template_MainMenu` + `DA_UIF_Template_MainMenu`
   - `/UIForgeStudio/Templates/WBP_UIF_Template_InventoryLoadout` + `DA_UIF_Template_InventoryLoadout`
   - `/UIForgeStudio/Templates/WBP_UIF_Template_VictoryLootModal` + `DA_UIF_Template_VictoryLootModal`
-- **`Content/Materials/` (97 files: `71` direct + `15` `Functions/` + `11` `Overlays/`)**:
+- **`Content/Materials/` (98 files: `72` direct + `15` `Functions/` + `11` `Overlays/`)**:
   - **15 `MF_UI_*` Material Functions** (`/UIForgeStudio/Materials/Functions/`)
   - **11 Procedural `MD_UI` Overlay & Aura Master Shaders** (`/UIForgeStudio/Materials/Overlays/`, pure-math, zero textures):
     - `M_UIF_AuraGlow`, `M_UIF_LightRays`, `M_UIF_FallingParticles`, `M_UIF_DiagonalSweep`, `M_UIF_RingPulse`, `M_UIF_RadialSegments`, `M_UIF_BlindWipe`, `M_UIF_WaveWarp`, `M_UIF_HalftoneShimmer`, `M_UIF_HexGridPulse`, `M_UIF_CheckerWipe`
     - Standardized parameters: `Color` (vector), `Speed`, `Intensity`, `Opacity`, `Scale`, `Feather`, `CornerRadius` (`0.0..0.5`), `AspectRatio` (scalars)
-  - **71 direct `MD_UI` materials & instances** under `/UIForgeStudio/Materials/`
-- **`Content/Textures/` (110 clean RGBA UI sprites)**:
+  - **72 direct `MD_UI` materials & instances** under `/UIForgeStudio/Materials/` (including `M_UIF_TextGradient_Gold` for vertical gold gradient text fills)
+- **`Content/Textures/` (147 clean UI sprites & backdrop)**:
   - `Badges`: **2**
   - `Buttons`: **51**
   - `Cards`: **14**
+  - `DarkFantasyKit`: **37**
   - `SlotsAndBars`: **7**
   - `TalentTooltip`: **24**
   - `TopMenuTabs`: **12**
@@ -166,6 +170,13 @@ python MCP/uiforge_motion_watcher.py --host 127.0.0.1 --port 19880 --interval 2.
 - `RotationAngle` (`float`, `-360..360` degrees)
 - `bOverrideZOrder` (`bool`) + `ZOrder` (`int`, `-100..1000`)
 - `bAllowOverhang` (`bool`)
+
+### Text Typography & `Comic Pop` (`TEXT EDITOR`)
+- `FontObject` (`UFont` asset path or `""`/`null` to clear; Studio provides **`+ Import TTF`** into `/Game/UIForgeAssets/Fonts/`)
+- `TypefaceName` (`string`, optional typeface inside `FontObject`; empty string clears to `NAME_None`)
+- `FontMaterial` (`MD_UI` `UMaterialInterface` path or `""`/`null` to clear; e.g., `/UIForgeStudio/Materials/M_UIF_TextGradient_Gold.M_UIF_TextGradient_Gold`)
+- `bOverrideTextShadow` (`bool`) + `ShadowOffset` (`{x, y}`, `-32..32` px) + `ShadowColor` (`{r, g, b, a}`)
+- One-click **`Comic Pop`** preset in Studio applies a 3px dark outline + `(0, 3)` drop shadow + `M_UIF_TextGradient_Gold`.
 
 ### Adaptive Overlay & Aura FX Contract (`FUIForgeFXLayer` & `M_UIF_*`)
 All 11 shaders under `/UIForgeStudio/Materials/Overlays/` share the same aspect-corrected contract driven automatically by `UUIForgeController`:

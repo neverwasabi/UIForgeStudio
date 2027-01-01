@@ -18,14 +18,15 @@ UI Forge Studio is a standalone **Unreal Engine 5.5-5.9 (Windows / Win64 only)**
 - **Runtime (`UIForgeStudio`) is 100% decoupled from Editor (`UIForgeStudioEditor`)**.
 
 ### Shipped Plugin Content (Verified Disk Counts)
-**225 total files under `Content/`** (`224` `.uasset` + `1` `.umap` `L_UIF_Showcase.umap`):
+**275 total files under `Content/`** (`274` `.uasset` + `1` `.umap` `L_UIF_Showcase.umap`):
 
 | Folder | Files | Breakdown |
 | --- | --- | --- |
-| `Content/Demo/` | **10** | `9` `.uasset` + `1` `.umap` (`L_UIF_Showcase.umap`) |
-| `Content/Materials/` | **97** | `71` direct + `15` `Functions/` + `11` `Overlays/` |
+| `Content/Audio/` | **9** | `9` CC0 `USoundWave` `.uasset`s — `MUS_UIF_Sanctuary_Loop` + `8` one-shot UI SFX (`Hover`, `Click`, `Confirm`, `Toggle`, `Slider_Notch`, `Locked`, `Tooltip_Open`, `Box_Open`) |
+| `Content/Demo/` | **13** | `12` `.uasset` + `1` `.umap` (`L_UIF_Showcase.umap`) — `WBP_UIF_Showcase` + `11` starter themes (incl. `DarkFantasy_{Flame,Frost,Void}`) |
+| `Content/Materials/` | **98** | `72` direct (incl. `M_UIF_TextGradient_Gold`) + `15` `Functions/` + `11` `Overlays/` |
 | `Content/Templates/` | **8** | `4` `WBP_UIF_Template_*` + `4` `DA_UIF_Template_*` |
-| `Content/Textures/` | **110** | `Badges`: `2`, `Buttons`: `51`, `Cards`: `14`, `SlotsAndBars`: `7`, `TalentTooltip`: `24`, `TopMenuTabs`: `12` |
+| `Content/Textures/` | **147** | `Badges`: `2`, `Buttons`: `51`, `Cards`: `14`, `DarkFantasyKit`: `37`, `SlotsAndBars`: `7`, `TalentTooltip`: `24`, `TopMenuTabs`: `12` |
 
 ---
 
@@ -36,6 +37,8 @@ The editor subsystem listens on **loopback only** (`127.0.0.1`, default port `19
 - **Opt-In Bridge (`bEnableMCPBridge = false` by default):** Installing or enabling the plugin does **not** silently open port `19880`. Turn it on explicitly under **Edit -> Project Settings -> Plugins -> UI Forge Studio**.
 - **Read-Only Demo Guard:** Mutating `/UIForgeStudio/` plugin demo themes requires explicit `"allow_plugin_content": true` (default `false`). All Widget CRUD routes and `wrap_safe_zone` operate **strictly on mutable `/Game/` Widget Blueprints**.
 - **Override State Counts:** Every element style supports **8 sprite states** (5x2 button workflow: `IdleSprite`, `HoveredSprite`, `PressedSprite`, `DisabledSprite`, `ActiveSprite`, `ActiveHoveredSprite`, `ActivePressedSprite`, `ActiveDisabledSprite`) and **4 material states** (`IdleMaterial`, `HoveredMaterial`, `PressedMaterial`, `ActiveMaterial`).
+- **Native Interactive Input Skinning:** `UUIForgeController` auto-discovers and skins `UCheckBox` (`IdleSprite`=Unchecked, `ActiveSprite`=Checked, `DisabledSprite`=Undetermined), `USlider` (full 3-layer click-through `Track` -> `Fill` -> `Runner Thumb` stack at the same `ZOrder` when `bEnableSliderActiveFill` or `SliderTravelStart`/`SliderTravelEnd` is set, with 100% bounding-box track fill, 1:1 mouse drag mapping clamped to `[SliderTravelStart, SlotW - SliderTravelEnd]`, `SliderFillColor`, `SliderFillHeight` [0=Auto, 1..64], `SliderFillInset` [-1=Auto, 0..256], `SliderFillOffsetY` [-64..64], `SliderFillCornerRadius` [0..32], `SliderThumbScale` [0.25..3.0], and live `LinkedValueTextElement` readout formatted with `SliderValueFormat`), and `UEditableTextBox` (`IdleSprite`/`HoveredSprite`/`ActiveSprite`/`DisabledSprite`=9-slice Normal/Hover/Focused/ReadOnly BG, auto 9-slice inner-well padding + `InputTextPadding` [-1=Auto], auto font sizing on resize, full `TEXT EDITOR` card, and `FontObject`/`TypefaceName`/`FontMaterial`/`FontSize`/`TextColor`) while preserving native UMG events (`OnCheckStateChanged`, `OnValueChanged`, `OnTextChanged`/`OnTextCommitted`).
+- **Screen Audio & One-Shot UI SFX:** `UUIForgeThemeDataAsset` stores screen background music/jingles (`ScreenMusic`, `bLoopScreenMusic`, `ScreenMusicVolume`, `ScreenMusicFadeSec`), open/close one-shots (`ScreenOpenSound`, `ScreenCloseSound`), and Theme defaults (`DefaultHoverSound`, `DefaultClickSound`, `DefaultToggleSound`, `DefaultSliderTickSound`, `DefaultLockedSound`, `UIAudioVolume`, `UIAudioPitchJitter`), while every interactive control (`UButton`, `UCheckBox`, `USlider`, `UEditableTextBox`) supports per-element one-shot overrides with live `TEST`-mode auditioning and the **`ASSETS` -> `Audio`** starter library (`/UIForgeStudio/Audio/`).
 
 **Quick-Start Health Check:**
 ```bash
@@ -65,7 +68,7 @@ curl http://127.0.0.1:19880/uiforge/v1/ping
 | 6 | `GET` | `/uiforge/v1/pending_batch` | Inspect the currently staged dry-run batch (`batch_id`, `theme_path`, `transaction_name`, `ops`, `diff`). |
 | 7 | `POST` | `/uiforge/v1/inspect_theme` | Return global theme settings, screen groups, and full per-element styles. |
 | 8 | `POST` | `/uiforge/v1/scan_widget` | Discover visual UMG widgets in a `WBP_*` and optionally seed them into a theme (respects `allow_plugin_content`). |
-| 9 | `POST` | `/uiforge/v1/set_element_style` | Update one element style (`nine_slice_px`, `material_fx`, `HueShift`/`Saturation`/`Brightness`, `TextJustification`, `bLocked`, 8 sprites, 4 materials, `audio`, `accessibility`, `bOverrideAutoWrapText`, `bAutoWrapText`, `bAutoShrinkText`, `FXLayers`). Supports `dry_run` and `allow_plugin_content`. |
+| 9 | `POST` | `/uiforge/v1/set_element_style` | Update one element style (`nine_slice_px`, `material_fx`, `HueShift`/`Saturation`/`Brightness`, `TextJustification`, `bLocked`, 8 sprites, 4 materials, `audio`, `accessibility`, `bOverrideAutoWrapText`, `bAutoWrapText`, `bAutoShrinkText`, `FontObject`, `TypefaceName`, `FontMaterial`, `bOverrideTextShadow`, `ShadowOffset`, `ShadowColor`, `FXLayers`). Supports `dry_run` and `allow_plugin_content`. |
 | 10 | `POST` | `/uiforge/v1/add_fx_layer` | Add or update a named stackable FX or adaptive overlay layer on an element (max `16`; supports negative inward `OverlayPadding` in `-256..512` px and `OverlayCornerRadius` in `0.0..0.5`). Supports `dry_run` and `allow_plugin_content`. |
 | 11 | `POST` | `/uiforge/v1/remove_fx_layer` | Remove a named FX layer from an element. Supports `dry_run` and `allow_plugin_content`. |
 | 12 | `POST` | `/uiforge/v1/clear_fx_layers` | Remove all FX layers from an element. Supports `dry_run` and `allow_plugin_content`. |
@@ -188,6 +191,12 @@ Includes `allow_plugin_content`, `dry_run`, `nine_slice_px`, `material_fx`, `Hue
 - `Saturation`: `float`, multiplier `0.0 .. 2.0` (default `1.0`).
 - `Brightness`: `float`, value multiplier `0.2 .. 2.0` (default `1.0`).
 - `TextJustification`: `"Left"`, `"Center"`, or `"Right"` (paired with `bOverrideJustification: true`).
+- `FontObject`: optional `UFont` asset path (or `""`/`null` to clear). Studio's `TEXT EDITOR` includes **`+ Import TTF`** to import `.ttf`/`.otf` files into `/Game/UIForgeAssets/Fonts/`.
+- `TypefaceName`: optional typeface identifier string inside `FontObject` (empty string resets to `NAME_None`).
+- `FontMaterial`: optional `MD_UI` `UMaterialInterface` path (or `""`/`null` to clear), e.g., `/UIForgeStudio/Materials/M_UIF_TextGradient_Gold.M_UIF_TextGradient_Gold` (1-click **`Gold`** button in Studio).
+- `bOverrideTextShadow`: `bool` (enables Drop Shadow override; **`Comic Pop`** 1-click button sets 3px dark outline + `(0, 3)` drop shadow + `M_UIF_TextGradient_Gold`).
+- `ShadowOffset`: `{x, y}` in **`-32.0 .. +32.0` px** (default `{0, 3}`).
+- `ShadowColor`: `{r, g, b, a}` `FLinearColor` (default `{0.02, 0.03, 0.06, 0.92}`).
 - `bLocked`: `bool` (pushes `Locked` / `LockAlpha = 1.0` when true).
 - `nine_slice_px`: pixel insets (`left_px`, `top_px`, `right_px`, `bottom_px`, clamped `>= 0`) safely normalized to `0..0.49` UV margins against texture dimensions.
 - `OverlayPadding` (inside `FXLayers`): **`-256.0 .. +512.0` px** (**negative shrinks inward** to hug transparent PNG borders; positive expands outward; live overlay box clamped to **`>= 4px`**).

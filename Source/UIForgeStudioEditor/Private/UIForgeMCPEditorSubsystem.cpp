@@ -28,6 +28,7 @@
 #include "Components/Widget.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Engine/Font.h"
 #include "Engine/Texture2D.h"
 #include "HAL/PlatformTime.h"
 #include "HttpPath.h"
@@ -372,6 +373,70 @@ namespace UIForgeMCPPrivate
 		return Obj;
 	}
 
+	bool JsonToColorStrict(const TSharedPtr<FJsonValue>& Val, const TCHAR* FieldName, FLinearColor& OutColor, FString& OutError)
+	{
+		if (!Val.IsValid())
+		{
+			OutError = FString::Printf(TEXT("Field '%s' is missing or null."), FieldName);
+			return false;
+		}
+		auto ValidateChannel = [FieldName, &OutError](const TSharedPtr<FJsonValue>& CVal, const TCHAR* ChName, float MinVal, float MaxVal, double& OutNum) -> bool
+		{
+			if (!CVal.IsValid() || CVal->Type != EJson::Number || !CVal->TryGetNumber(OutNum) || !FMath::IsFinite(OutNum))
+			{
+				OutError = FString::Printf(TEXT("Field '%s.%s' must be a finite number."), FieldName, ChName);
+				return false;
+			}
+			if (OutNum < MinVal || OutNum > MaxVal)
+			{
+				OutError = FString::Printf(TEXT("Field '%s.%s' value %.3f is out of range [%.2f, %.2f]."), FieldName, ChName, OutNum, MinVal, MaxVal);
+				return false;
+			}
+			return true;
+		};
+		if (Val->Type == EJson::Object)
+		{
+			const TSharedPtr<FJsonObject>& Obj = Val->AsObject();
+			double R = 0.0, G = 0.0, B = 0.0, A = 1.0;
+			if (!ValidateChannel(Obj->TryGetField(TEXT("r")), TEXT("r"), 0.0f, 10.0f, R)
+				|| !ValidateChannel(Obj->TryGetField(TEXT("g")), TEXT("g"), 0.0f, 10.0f, G)
+				|| !ValidateChannel(Obj->TryGetField(TEXT("b")), TEXT("b"), 0.0f, 10.0f, B))
+			{
+				return false;
+			}
+			if (Obj->HasField(TEXT("a")) && !ValidateChannel(Obj->TryGetField(TEXT("a")), TEXT("a"), 0.0f, 1.0f, A))
+			{
+				return false;
+			}
+			OutColor = FLinearColor(static_cast<float>(R), static_cast<float>(G), static_cast<float>(B), static_cast<float>(A));
+			return true;
+		}
+		if (Val->Type == EJson::Array)
+		{
+			const TArray<TSharedPtr<FJsonValue>>& Arr = Val->AsArray();
+			if (Arr.Num() != 3 && Arr.Num() != 4)
+			{
+				OutError = FString::Printf(TEXT("Field '%s' array must have 3 or 4 numeric elements."), FieldName);
+				return false;
+			}
+			double R = 0.0, G = 0.0, B = 0.0, A = 1.0;
+			if (!ValidateChannel(Arr[0], TEXT("r"), 0.0f, 10.0f, R)
+				|| !ValidateChannel(Arr[1], TEXT("g"), 0.0f, 10.0f, G)
+				|| !ValidateChannel(Arr[2], TEXT("b"), 0.0f, 10.0f, B))
+			{
+				return false;
+			}
+			if (Arr.Num() == 4 && !ValidateChannel(Arr[3], TEXT("a"), 0.0f, 1.0f, A))
+			{
+				return false;
+			}
+			OutColor = FLinearColor(static_cast<float>(R), static_cast<float>(G), static_cast<float>(B), static_cast<float>(A));
+			return true;
+		}
+		OutError = FString::Printf(TEXT("Invalid '%s'; expected {r,g,b(,a)} or [r,g,b(,a)]."), FieldName);
+		return false;
+	}
+
 	bool JsonToColor(const TSharedPtr<FJsonValue>& Val, FLinearColor& OutColor)
 	{
 		if (!Val.IsValid())
@@ -657,11 +722,29 @@ namespace UIForgeMCPPrivate
 		Obj->SetBoolField(TEXT("bOverrideTextOutline"), Style.bOverrideTextOutline);
 		Obj->SetNumberField(TEXT("OutlineSize"), Style.OutlineSize);
 		Obj->SetObjectField(TEXT("OutlineColor"), ColorToJson(Style.OutlineColor));
+		Obj->SetStringField(TEXT("FontObject"), AssetPathOrEmpty(Style.FontObject));
+		Obj->SetStringField(TEXT("TypefaceName"), Style.TypefaceName.IsNone() ? FString() : Style.TypefaceName.ToString());
+		Obj->SetStringField(TEXT("FontMaterial"), AssetPathOrEmpty(Style.FontMaterial));
+		Obj->SetBoolField(TEXT("bOverrideTextShadow"), Style.bOverrideTextShadow);
+		Obj->SetObjectField(TEXT("ShadowOffset"), Vector2DToJson(Style.ShadowOffset));
+		Obj->SetObjectField(TEXT("ShadowColor"), ColorToJson(Style.ShadowColor));
 		Obj->SetBoolField(TEXT("bOverrideJustification"), Style.bOverrideJustification);
 		Obj->SetStringField(TEXT("TextJustification"), TextJustifyToString(Style.TextJustification));
 		Obj->SetBoolField(TEXT("bOverrideAutoWrapText"), Style.bOverrideAutoWrapText);
 		Obj->SetBoolField(TEXT("bAutoWrapText"), Style.bAutoWrapText);
 		Obj->SetBoolField(TEXT("bAutoShrinkText"), Style.bAutoShrinkText);
+		Obj->SetBoolField(TEXT("bEnableSliderActiveFill"), Style.bEnableSliderActiveFill);
+		Obj->SetObjectField(TEXT("SliderFillColor"), ColorToJson(Style.SliderFillColor));
+		Obj->SetStringField(TEXT("LinkedValueTextElement"), Style.LinkedValueTextElement.IsNone() ? FString() : Style.LinkedValueTextElement.ToString());
+		Obj->SetStringField(TEXT("SliderValueFormat"), Style.SliderValueFormat);
+		Obj->SetNumberField(TEXT("SliderFillHeight"), Style.SliderFillHeight);
+		Obj->SetNumberField(TEXT("SliderFillInset"), Style.SliderFillInset);
+		Obj->SetNumberField(TEXT("SliderFillOffsetY"), Style.SliderFillOffsetY);
+		Obj->SetNumberField(TEXT("SliderFillCornerRadius"), Style.SliderFillCornerRadius);
+		Obj->SetNumberField(TEXT("SliderThumbScale"), Style.SliderThumbScale);
+		Obj->SetNumberField(TEXT("SliderTravelStart"), Style.SliderTravelStart);
+		Obj->SetNumberField(TEXT("SliderTravelEnd"), Style.SliderTravelEnd);
+		Obj->SetObjectField(TEXT("InputTextPadding"), Vector2DToJson(Style.InputTextPadding));
 
 		// Nested blocks: nine_slice_px, material_fx, audio, accessibility
 		TSharedPtr<FJsonObject> NineSlicePxObj = MakeShared<FJsonObject>();
@@ -724,6 +807,20 @@ namespace UIForgeMCPPrivate
 		TObjectPtr<UMaterialInterface> DefaultButtonMaterial = nullptr;
 		TObjectPtr<UMaterialInterface> DefaultCardMaterial = nullptr;
 		TObjectPtr<UMaterialInterface> DefaultProgressBarMaterial = nullptr;
+		bool bEnableUIAudio = true;
+		float UIAudioVolume = 0.85f;
+		float UIAudioPitchJitter = 0.04f;
+		TObjectPtr<USoundBase> ScreenMusic = nullptr;
+		bool bLoopScreenMusic = true;
+		float ScreenMusicVolume = 0.45f;
+		float ScreenMusicFadeSec = 0.35f;
+		TObjectPtr<USoundBase> ScreenOpenSound = nullptr;
+		TObjectPtr<USoundBase> ScreenCloseSound = nullptr;
+		TObjectPtr<USoundBase> DefaultHoverSound = nullptr;
+		TObjectPtr<USoundBase> DefaultClickSound = nullptr;
+		TObjectPtr<USoundBase> DefaultToggleSound = nullptr;
+		TObjectPtr<USoundBase> DefaultSliderTickSound = nullptr;
+		TObjectPtr<USoundBase> DefaultLockedSound = nullptr;
 
 		void Capture(const UUIForgeThemeDataAsset* Theme)
 		{
@@ -742,6 +839,20 @@ namespace UIForgeMCPPrivate
 			DefaultButtonMaterial = Theme->DefaultButtonMaterial;
 			DefaultCardMaterial = Theme->DefaultCardMaterial;
 			DefaultProgressBarMaterial = Theme->DefaultProgressBarMaterial;
+			bEnableUIAudio = Theme->bEnableUIAudio;
+			UIAudioVolume = Theme->UIAudioVolume;
+			UIAudioPitchJitter = Theme->UIAudioPitchJitter;
+			ScreenMusic = Theme->ScreenMusic;
+			bLoopScreenMusic = Theme->bLoopScreenMusic;
+			ScreenMusicVolume = Theme->ScreenMusicVolume;
+			ScreenMusicFadeSec = Theme->ScreenMusicFadeSec;
+			ScreenOpenSound = Theme->ScreenOpenSound;
+			ScreenCloseSound = Theme->ScreenCloseSound;
+			DefaultHoverSound = Theme->DefaultHoverSound;
+			DefaultClickSound = Theme->DefaultClickSound;
+			DefaultToggleSound = Theme->DefaultToggleSound;
+			DefaultSliderTickSound = Theme->DefaultSliderTickSound;
+			DefaultLockedSound = Theme->DefaultLockedSound;
 		}
 
 		void Restore(UUIForgeThemeDataAsset* Theme) const
@@ -761,6 +872,20 @@ namespace UIForgeMCPPrivate
 			Theme->DefaultButtonMaterial = DefaultButtonMaterial;
 			Theme->DefaultCardMaterial = DefaultCardMaterial;
 			Theme->DefaultProgressBarMaterial = DefaultProgressBarMaterial;
+			Theme->bEnableUIAudio = bEnableUIAudio;
+			Theme->UIAudioVolume = UIAudioVolume;
+			Theme->UIAudioPitchJitter = UIAudioPitchJitter;
+			Theme->ScreenMusic = ScreenMusic;
+			Theme->bLoopScreenMusic = bLoopScreenMusic;
+			Theme->ScreenMusicVolume = ScreenMusicVolume;
+			Theme->ScreenMusicFadeSec = ScreenMusicFadeSec;
+			Theme->ScreenOpenSound = ScreenOpenSound;
+			Theme->ScreenCloseSound = ScreenCloseSound;
+			Theme->DefaultHoverSound = DefaultHoverSound;
+			Theme->DefaultClickSound = DefaultClickSound;
+			Theme->DefaultToggleSound = DefaultToggleSound;
+			Theme->DefaultSliderTickSound = DefaultSliderTickSound;
+			Theme->DefaultLockedSound = DefaultLockedSound;
 		}
 	};
 
@@ -839,6 +964,45 @@ namespace UIForgeMCPPrivate
 			return false;
 		}
 		OutTex = Tex;
+		return true;
+	}
+
+	bool ValidateOptionalFontPath(const TSharedPtr<FJsonObject>& Obj, const TCHAR* FieldName, bool (*PathCheck)(const FString&), FString (*NormalizeFn)(const FString&), TObjectPtr<UFont>& OutFont, bool& bOutSpecified, FString& OutErr)
+	{
+		const TSharedPtr<FJsonValue> FieldVal = Obj->TryGetField(FieldName);
+		bOutSpecified = FieldVal.IsValid();
+		if (!bOutSpecified)
+		{
+			return true;
+		}
+		if (FieldVal->Type == EJson::Null)
+		{
+			OutFont = nullptr;
+			return true;
+		}
+		if (FieldVal->Type != EJson::String)
+		{
+			OutErr = FString::Printf(TEXT("Field '%s' must be a string asset path or null."), FieldName);
+			return false;
+		}
+		const FString PathStr = FieldVal->AsString();
+		if (PathStr.IsEmpty())
+		{
+			OutFont = nullptr;
+			return true;
+		}
+		if (!PathCheck(PathStr))
+		{
+			OutErr = FString::Printf(TEXT("Unsafe asset path for '%s': %s"), FieldName, *PathStr);
+			return false;
+		}
+		UFont* Font = LoadObject<UFont>(nullptr, *NormalizeFn(PathStr));
+		if (!IsValid(Font))
+		{
+			OutErr = FString::Printf(TEXT("UFont not found for '%s': %s"), FieldName, *PathStr);
+			return false;
+		}
+		OutFont = Font;
 		return true;
 	}
 
@@ -1907,6 +2071,55 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 		{
 			return false;
 		}
+		TObjectPtr<USoundBase> DummySnd = nullptr;
+		if (!UIForgeMCPPrivate::ValidateOptionalSoundPath(SObj, TEXT("ScreenMusic"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummySnd, bDummy, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SObj, TEXT("ScreenOpenSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummySnd, bDummy, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SObj, TEXT("ScreenCloseSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummySnd, bDummy, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SObj, TEXT("DefaultHoverSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummySnd, bDummy, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SObj, TEXT("DefaultClickSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummySnd, bDummy, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SObj, TEXT("DefaultToggleSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummySnd, bDummy, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SObj, TEXT("DefaultSliderTickSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummySnd, bDummy, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SObj, TEXT("DefaultLockedSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummySnd, bDummy, OutError))
+		{
+			return false;
+		}
+		auto ReadStrictBool = [&OutError](const TSharedPtr<FJsonObject>& Obj, const TCHAR* Key) -> bool
+		{
+			if (!Obj->HasField(Key)) { return true; }
+			const TSharedPtr<FJsonValue> V = Obj->TryGetField(Key);
+			if (!V.IsValid() || V->Type != EJson::Boolean)
+			{
+				OutError = FString::Printf(TEXT("Field '%s' must be a boolean."), Key);
+				return false;
+			}
+			return true;
+		};
+		auto ReadStrictRange = [&OutError](const TSharedPtr<FJsonObject>& Obj, const TCHAR* Key, double MinV, double MaxV) -> bool
+		{
+			if (!Obj->HasField(Key)) { return true; }
+			const TSharedPtr<FJsonValue> V = Obj->TryGetField(Key);
+			if (!V.IsValid() || V->Type != EJson::Number)
+			{
+				OutError = FString::Printf(TEXT("Field '%s' must be a number."), Key);
+				return false;
+			}
+			const double N = V->AsNumber();
+			if (!FMath::IsFinite(N) || N < MinV || N > MaxV)
+			{
+				OutError = FString::Printf(TEXT("Field '%s' must be a finite number between %.2f and %.2f."), Key, MinV, MaxV);
+				return false;
+			}
+			return true;
+		};
+		if (!ReadStrictBool(SObj, TEXT("bEnableUIAudio"))
+			|| !ReadStrictBool(SObj, TEXT("bLoopScreenMusic"))
+			|| !ReadStrictRange(SObj, TEXT("UIAudioVolume"), 0.0, 2.0)
+			|| !ReadStrictRange(SObj, TEXT("UIAudioPitchJitter"), 0.0, 0.25)
+			|| !ReadStrictRange(SObj, TEXT("ScreenMusicVolume"), 0.0, 2.0)
+			|| !ReadStrictRange(SObj, TEXT("ScreenMusicFadeSec"), 0.0, 4.0))
+		{
+			return false;
+		}
 		if (SObj->HasField(TEXT("GenrePack")))
 		{
 			FString GenreStr;
@@ -1957,11 +2170,14 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 		const TSharedPtr<FJsonObject>& StyleObj = *StyleObjPtr;
 		TObjectPtr<UMaterialInterface> DummyMat = nullptr;
 		TObjectPtr<UTexture2D> DummyTex = nullptr;
+		TObjectPtr<UFont> DummyFont = nullptr;
 		bool bDummy = false;
 		if (!UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("IdleMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummyMat, bDummy, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("HoveredMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummyMat, bDummy, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("PressedMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummyMat, bDummy, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("ActiveMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummyMat, bDummy, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("FontMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummyMat, bDummy, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalFontPath(StyleObj, TEXT("FontObject"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummyFont, bDummy, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalTexturePath(StyleObj, TEXT("IdleSprite"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummyTex, bDummy, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalTexturePath(StyleObj, TEXT("HoveredSprite"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummyTex, bDummy, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalTexturePath(StyleObj, TEXT("PressedSprite"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, DummyTex, bDummy, OutError)
@@ -2028,6 +2244,38 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 				return false;
 			}
 		}
+		if (StyleObj->HasField(TEXT("TypefaceName")))
+		{
+			const TSharedPtr<FJsonValue> TFVal = StyleObj->TryGetField(TEXT("TypefaceName"));
+			if (!TFVal.IsValid() || TFVal->Type != EJson::String)
+			{
+				OutError = TEXT("Field 'TypefaceName' must be a string.");
+				return false;
+			}
+			const FString TFStr = TFVal->AsString();
+			if (!TFStr.IsEmpty() && !UIForgeMCPPrivate::IsValidIdentifierName(TFStr))
+			{
+				OutError = FString::Printf(TEXT("Invalid 'TypefaceName': '%s'."), *TFStr);
+				return false;
+			}
+		}
+		if (StyleObj->HasField(TEXT("bOverrideTextShadow")))
+		{
+			const TSharedPtr<FJsonValue> ShadBoolVal = StyleObj->TryGetField(TEXT("bOverrideTextShadow"));
+			if (!ShadBoolVal.IsValid() || ShadBoolVal->Type != EJson::Boolean)
+			{
+				OutError = TEXT("Field 'bOverrideTextShadow' must be a boolean.");
+				return false;
+			}
+		}
+		if (StyleObj->HasField(TEXT("ShadowOffset")))
+		{
+			FVector2D TmpVec(0.0f, 3.0f);
+			if (!UIForgeMCPPrivate::JsonToVector2DStrict(StyleObj->TryGetField(TEXT("ShadowOffset")), TmpVec, -32.0f, 32.0f, TEXT("ShadowOffset"), OutError))
+			{
+				return false;
+			}
+		}
 		if (StyleObj->HasField(TEXT("PositionOffset")))
 		{
 			FVector2D TmpVec = FVector2D::ZeroVector;
@@ -2062,6 +2310,14 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 					OutError = FString::Printf(TEXT("Invalid '%s'; expected {r,g,b,a} or [r,g,b(,a)]."), ColorKey);
 					return false;
 				}
+			}
+		}
+		if (StyleObj->HasField(TEXT("ShadowColor")))
+		{
+			FLinearColor TmpShadow = FLinearColor::Black;
+			if (!UIForgeMCPPrivate::JsonToColorStrict(StyleObj->TryGetField(TEXT("ShadowColor")), TEXT("ShadowColor"), TmpShadow, OutError))
+			{
+				return false;
 			}
 		}
 		if (StyleObj->HasField(TEXT("SliceMargin")))
@@ -2436,6 +2692,34 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 		if (bSetBtn) { Theme->DefaultButtonMaterial = BtnMat; }
 		if (bSetCard) { Theme->DefaultCardMaterial = CardMat; }
 		if (bSetBar) { Theme->DefaultProgressBarMaterial = BarMat; }
+
+		if (SettingsObj->TryGetBoolField(TEXT("bEnableUIAudio"), bVal)) { Theme->bEnableUIAudio = bVal; }
+		if (SettingsObj->TryGetNumberField(TEXT("UIAudioVolume"), NumVal)) { Theme->UIAudioVolume = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Theme->UIAudioVolume, 0.0f, 2.0f); }
+		if (SettingsObj->TryGetNumberField(TEXT("UIAudioPitchJitter"), NumVal)) { Theme->UIAudioPitchJitter = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Theme->UIAudioPitchJitter, 0.0f, 0.25f); }
+		if (SettingsObj->TryGetBoolField(TEXT("bLoopScreenMusic"), bVal)) { Theme->bLoopScreenMusic = bVal; }
+		if (SettingsObj->TryGetNumberField(TEXT("ScreenMusicVolume"), NumVal)) { Theme->ScreenMusicVolume = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Theme->ScreenMusicVolume, 0.0f, 2.0f); }
+		if (SettingsObj->TryGetNumberField(TEXT("ScreenMusicFadeSec"), NumVal)) { Theme->ScreenMusicFadeSec = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Theme->ScreenMusicFadeSec, 0.0f, 4.0f); }
+		TObjectPtr<USoundBase> SndMusic = nullptr, SndOpen = nullptr, SndClose = nullptr, SndHov = nullptr, SndClk = nullptr, SndTog = nullptr, SndTick = nullptr, SndLock = nullptr;
+		bool bSetMusic = false, bSetOpen = false, bSetClose = false, bSetHov = false, bSetClk = false, bSetTog = false, bSetTick = false, bSetLock = false;
+		if (!UIForgeMCPPrivate::ValidateOptionalSoundPath(SettingsObj, TEXT("ScreenMusic"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, SndMusic, bSetMusic, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SettingsObj, TEXT("ScreenOpenSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, SndOpen, bSetOpen, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SettingsObj, TEXT("ScreenCloseSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, SndClose, bSetClose, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SettingsObj, TEXT("DefaultHoverSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, SndHov, bSetHov, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SettingsObj, TEXT("DefaultClickSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, SndClk, bSetClk, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SettingsObj, TEXT("DefaultToggleSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, SndTog, bSetTog, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SettingsObj, TEXT("DefaultSliderTickSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, SndTick, bSetTick, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalSoundPath(SettingsObj, TEXT("DefaultLockedSound"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, SndLock, bSetLock, OutError))
+		{
+			return false;
+		}
+		if (bSetMusic) { Theme->ScreenMusic = SndMusic; }
+		if (bSetOpen)  { Theme->ScreenOpenSound = SndOpen; }
+		if (bSetClose) { Theme->ScreenCloseSound = SndClose; }
+		if (bSetHov)   { Theme->DefaultHoverSound = SndHov; }
+		if (bSetClk)   { Theme->DefaultClickSound = SndClk; }
+		if (bSetTog)   { Theme->DefaultToggleSound = SndTog; }
+		if (bSetTick)  { Theme->DefaultSliderTickSound = SndTick; }
+		if (bSetLock)  { Theme->DefaultLockedSound = SndLock; }
 		return true;
 	}
 
@@ -2472,16 +2756,19 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 			return false;
 		}
 		const TSharedPtr<FJsonObject>& StyleObj = *StyleObjPtr;
-		TObjectPtr<UMaterialInterface> NewIdleMat = nullptr, NewHoveredMat = nullptr, NewPressedMat = nullptr, NewActiveMat = nullptr;
+		TObjectPtr<UMaterialInterface> NewIdleMat = nullptr, NewHoveredMat = nullptr, NewPressedMat = nullptr, NewActiveMat = nullptr, NewFontMat = nullptr;
+		TObjectPtr<UFont> NewFontObj = nullptr;
 		TObjectPtr<UTexture2D> NewIdleSprite = nullptr, NewHoveredSprite = nullptr, NewPressedSprite = nullptr, NewDisabledSprite = nullptr;
 		TObjectPtr<UTexture2D> NewActiveSprite = nullptr, NewActiveHoveredSprite = nullptr, NewActivePressedSprite = nullptr, NewActiveDisabledSprite = nullptr;
-		bool bSetIM = false, bSetHM = false, bSetPM = false, bSetAM = false;
+		bool bSetIM = false, bSetHM = false, bSetPM = false, bSetAM = false, bSetFM = false, bSetFO = false;
 		bool bSetIS = false, bSetHS = false, bSetPS = false, bSetDS = false;
 		bool bSetAS = false, bSetAHS = false, bSetAPS = false, bSetADS = false;
 		if (!UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("IdleMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, NewIdleMat, bSetIM, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("HoveredMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, NewHoveredMat, bSetHM, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("PressedMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, NewPressedMat, bSetPM, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("ActiveMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, NewActiveMat, bSetAM, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalMaterialPath(StyleObj, TEXT("FontMaterial"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, NewFontMat, bSetFM, OutError)
+			|| !UIForgeMCPPrivate::ValidateOptionalFontPath(StyleObj, TEXT("FontObject"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, NewFontObj, bSetFO, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalTexturePath(StyleObj, TEXT("IdleSprite"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, NewIdleSprite, bSetIS, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalTexturePath(StyleObj, TEXT("HoveredSprite"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, NewHoveredSprite, bSetHS, OutError)
 			|| !UIForgeMCPPrivate::ValidateOptionalTexturePath(StyleObj, TEXT("PressedSprite"), &UUIForgeMCPEditorSubsystem::IsSafeContentAssetPath, &UUIForgeMCPEditorSubsystem::NormalizeObjectPath, NewPressedSprite, bSetPS, OutError)
@@ -2550,6 +2837,25 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 		if (StyleObj->TryGetBoolField(TEXT("bOverrideTextOutline"), bVal)) { Style.bOverrideTextOutline = bVal; }
 		if (StyleObj->TryGetNumberField(TEXT("OutlineSize"), NumVal)) { Style.OutlineSize = FMath::RoundToInt(UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, static_cast<float>(Style.OutlineSize), 0.0f, 12.0f)); }
 		if (StyleObj->HasField(TEXT("OutlineColor")) && !UIForgeMCPPrivate::JsonToColor(StyleObj->TryGetField(TEXT("OutlineColor")), Style.OutlineColor)) { OutError = TEXT("Invalid 'OutlineColor'."); return false; }
+		if (bSetFO)
+		{
+			Style.FontObject = NewFontObj;
+			if (!IsValid(NewFontObj) && !StyleObj->HasField(TEXT("TypefaceName")))
+			{
+				Style.TypefaceName = NAME_None;
+			}
+		}
+		if (StyleObj->HasField(TEXT("TypefaceName")))
+		{
+			const TSharedPtr<FJsonValue> TFVal = StyleObj->TryGetField(TEXT("TypefaceName"));
+			if (!TFVal.IsValid() || TFVal->Type != EJson::String) { OutError = TEXT("Field 'TypefaceName' must be a string."); return false; }
+			const FString TFStr = TFVal->AsString();
+			if (!TFStr.IsEmpty() && !UIForgeMCPPrivate::IsValidIdentifierName(TFStr)) { OutError = TEXT("Invalid 'TypefaceName'."); return false; }
+			Style.TypefaceName = TFStr.IsEmpty() ? NAME_None : FName(*TFStr);
+		}
+		if (bSetFM) { Style.FontMaterial = NewFontMat; }
+		if (StyleObj->HasField(TEXT("ShadowOffset")) && !UIForgeMCPPrivate::JsonToVector2DStrict(StyleObj->TryGetField(TEXT("ShadowOffset")), Style.ShadowOffset, -32.0f, 32.0f, TEXT("ShadowOffset"), OutError)) { return false; }
+		if (StyleObj->HasField(TEXT("ShadowColor")) && !UIForgeMCPPrivate::JsonToColorStrict(StyleObj->TryGetField(TEXT("ShadowColor")), TEXT("ShadowColor"), Style.ShadowColor, OutError)) { return false; }
 		if (StyleObj->TryGetBoolField(TEXT("bOverrideJustification"), bVal)) { Style.bOverrideJustification = bVal; }
 		if (StyleObj->TryGetStringField(TEXT("TextJustification"), StrVal))
 		{
@@ -2572,12 +2878,73 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 			return true;
 		};
 		bool bPresent = false;
+		if (!ReadStrictBoolField(StyleObj, TEXT("bOverrideTextShadow"), TEXT("bOverrideTextShadow"), bVal, bPresent)) { return false; }
+		if (bPresent) { Style.bOverrideTextShadow = bVal; }
 		if (!ReadStrictBoolField(StyleObj, TEXT("bOverrideAutoWrapText"), TEXT("bOverrideAutoWrapText"), bVal, bPresent)) { return false; }
 		if (bPresent) { Style.bOverrideAutoWrapText = bVal; }
 		if (!ReadStrictBoolField(StyleObj, TEXT("bAutoWrapText"), TEXT("bAutoWrapText"), bVal, bPresent)) { return false; }
 		if (bPresent) { Style.bAutoWrapText = bVal; }
 		if (!ReadStrictBoolField(StyleObj, TEXT("bAutoShrinkText"), TEXT("bAutoShrinkText"), bVal, bPresent)) { return false; }
 		if (bPresent) { Style.bAutoShrinkText = bVal; }
+
+		// Interactive Controls (USlider & UEditableTextBox)
+		if (!ReadStrictBoolField(StyleObj, TEXT("bEnableSliderActiveFill"), TEXT("bEnableSliderActiveFill"), bVal, bPresent)) { return false; }
+		if (bPresent) { Style.bEnableSliderActiveFill = bVal; }
+		if (StyleObj->HasField(TEXT("SliderFillColor")) && !UIForgeMCPPrivate::JsonToColorStrict(StyleObj->TryGetField(TEXT("SliderFillColor")), TEXT("SliderFillColor"), Style.SliderFillColor, OutError)) { return false; }
+		if (StyleObj->HasField(TEXT("LinkedValueTextElement")))
+		{
+			const TSharedPtr<FJsonValue> LVVal = StyleObj->TryGetField(TEXT("LinkedValueTextElement"));
+			if (!LVVal.IsValid() || LVVal->Type != EJson::String) { OutError = TEXT("Field 'LinkedValueTextElement' must be a string."); return false; }
+			const FString LVStr = LVVal->AsString().TrimStartAndEnd();
+			if (!LVStr.IsEmpty() && !UIForgeMCPPrivate::IsValidIdentifierName(LVStr)) { OutError = TEXT("Invalid 'LinkedValueTextElement'."); return false; }
+			Style.LinkedValueTextElement = LVStr.IsEmpty() ? NAME_None : FName(*LVStr);
+		}
+		auto ReadStrictFiniteFloat = [&OutError](const TSharedPtr<FJsonObject>& Obj, const TCHAR* Key, float MinV, float MaxV, float& OutVal) -> bool
+		{
+			if (!Obj->HasField(Key)) { return true; }
+			const TSharedPtr<FJsonValue> Val = Obj->TryGetField(Key);
+			if (!Val.IsValid() || Val->Type != EJson::Number)
+			{
+				OutError = FString::Printf(TEXT("Field '%s' must be a number."), Key);
+				return false;
+			}
+			const double Num = Val->AsNumber();
+			if (!FMath::IsFinite(Num) || Num < static_cast<double>(MinV) || Num > static_cast<double>(MaxV))
+			{
+				OutError = FString::Printf(TEXT("Field '%s' must be a finite number between %.2f and %.2f."), Key, MinV, MaxV);
+				return false;
+			}
+			OutVal = static_cast<float>(Num);
+			return true;
+		};
+		if (StyleObj->HasField(TEXT("SliderValueFormat")))
+		{
+			const TSharedPtr<FJsonValue> FmtVal = StyleObj->TryGetField(TEXT("SliderValueFormat"));
+			if (!FmtVal.IsValid() || FmtVal->Type != EJson::String)
+			{
+				OutError = TEXT("Field 'SliderValueFormat' must be a string.");
+				return false;
+			}
+			Style.SliderValueFormat = FmtVal->AsString().Left(64);
+		}
+		if (!ReadStrictFiniteFloat(StyleObj, TEXT("SliderFillHeight"), 0.0f, 64.0f, Style.SliderFillHeight)) { return false; }
+		if (!ReadStrictFiniteFloat(StyleObj, TEXT("SliderFillInset"), -1.0f, 256.0f, Style.SliderFillInset)) { return false; }
+		if (!ReadStrictFiniteFloat(StyleObj, TEXT("SliderFillOffsetY"), -64.0f, 64.0f, Style.SliderFillOffsetY)) { return false; }
+		if (!ReadStrictFiniteFloat(StyleObj, TEXT("SliderFillCornerRadius"), 0.0f, 32.0f, Style.SliderFillCornerRadius)) { return false; }
+		if (!ReadStrictFiniteFloat(StyleObj, TEXT("SliderThumbScale"), 0.25f, 3.0f, Style.SliderThumbScale)) { return false; }
+		if (!ReadStrictFiniteFloat(StyleObj, TEXT("SliderTravelStart"), -1.0f, 256.0f, Style.SliderTravelStart)) { return false; }
+		if (!ReadStrictFiniteFloat(StyleObj, TEXT("SliderTravelEnd"), -1.0f, 256.0f, Style.SliderTravelEnd)) { return false; }
+		if (StyleObj->HasField(TEXT("InputTextPadding")))
+		{
+			FVector2D PadVec = Style.InputTextPadding;
+			if (!UIForgeMCPPrivate::JsonToVector2DStrict(StyleObj->TryGetField(TEXT("InputTextPadding")), PadVec, -1.0f, 256.0f, TEXT("InputTextPadding"), OutError)) { return false; }
+			if (PadVec.Y > 128.0f)
+			{
+				OutError = TEXT("Field 'InputTextPadding.y' must be between -1.00 and 128.00.");
+				return false;
+			}
+			Style.InputTextPadding = PadVec;
+		}
 
 		// Nested blocks: nine_slice_px, material_fx, audio, accessibility
 		const TSharedPtr<FJsonObject>* NineSlicePxPtr = nullptr;
@@ -3005,11 +3372,18 @@ bool UUIForgeMCPEditorSubsystem::HandleCatalog(const FHttpServerRequest& Request
 	SchemaObj->SetArrayField(TEXT("text"), MakeStringArray({
 		TEXT("bOverrideText"), TEXT("TextOverride"), TEXT("bOverrideTextColor"), TEXT("TextColor"),
 		TEXT("bOverrideFontSize"), TEXT("FontSize"), TEXT("bOverrideTextOutline"), TEXT("OutlineSize"),
-		TEXT("OutlineColor"), TEXT("bOverrideJustification"), TEXT("TextJustification"),
+		TEXT("OutlineColor"), TEXT("FontObject"), TEXT("TypefaceName"), TEXT("FontMaterial"),
+		TEXT("bOverrideTextShadow"), TEXT("ShadowOffset"), TEXT("ShadowColor"),
+		TEXT("bOverrideJustification"), TEXT("TextJustification"),
 		TEXT("bOverrideAutoWrapText"), TEXT("bAutoWrapText"), TEXT("bAutoShrinkText")
 	}));
 	SchemaObj->SetArrayField(TEXT("color_state"), MakeStringArray({
 		TEXT("TintColor"), TEXT("HueShift"), TEXT("Saturation"), TEXT("Brightness"), TEXT("bLocked")
+	}));
+	SchemaObj->SetArrayField(TEXT("interactive_controls"), MakeStringArray({
+		TEXT("bEnableSliderActiveFill"), TEXT("SliderFillColor"), TEXT("LinkedValueTextElement"), TEXT("SliderValueFormat"),
+		TEXT("SliderFillHeight"), TEXT("SliderFillInset"), TEXT("SliderFillOffsetY"), TEXT("SliderFillCornerRadius"),
+		TEXT("SliderThumbScale"), TEXT("SliderTravelStart"), TEXT("SliderTravelEnd"), TEXT("InputTextPadding")
 	}));
 
 	TArray<TSharedPtr<FJsonValue>> MatSampleArr;
@@ -3273,6 +3647,20 @@ bool UUIForgeMCPEditorSubsystem::HandleInspectTheme(const FHttpServerRequest& Re
 	SettingsObj->SetStringField(TEXT("DefaultButtonMaterial"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->DefaultButtonMaterial));
 	SettingsObj->SetStringField(TEXT("DefaultCardMaterial"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->DefaultCardMaterial));
 	SettingsObj->SetStringField(TEXT("DefaultProgressBarMaterial"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->DefaultProgressBarMaterial));
+	SettingsObj->SetBoolField(TEXT("bEnableUIAudio"), Theme->bEnableUIAudio);
+	SettingsObj->SetNumberField(TEXT("UIAudioVolume"), Theme->UIAudioVolume);
+	SettingsObj->SetNumberField(TEXT("UIAudioPitchJitter"), Theme->UIAudioPitchJitter);
+	SettingsObj->SetStringField(TEXT("ScreenMusic"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->ScreenMusic));
+	SettingsObj->SetBoolField(TEXT("bLoopScreenMusic"), Theme->bLoopScreenMusic);
+	SettingsObj->SetNumberField(TEXT("ScreenMusicVolume"), Theme->ScreenMusicVolume);
+	SettingsObj->SetNumberField(TEXT("ScreenMusicFadeSec"), Theme->ScreenMusicFadeSec);
+	SettingsObj->SetStringField(TEXT("ScreenOpenSound"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->ScreenOpenSound));
+	SettingsObj->SetStringField(TEXT("ScreenCloseSound"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->ScreenCloseSound));
+	SettingsObj->SetStringField(TEXT("DefaultHoverSound"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->DefaultHoverSound));
+	SettingsObj->SetStringField(TEXT("DefaultClickSound"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->DefaultClickSound));
+	SettingsObj->SetStringField(TEXT("DefaultToggleSound"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->DefaultToggleSound));
+	SettingsObj->SetStringField(TEXT("DefaultSliderTickSound"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->DefaultSliderTickSound));
+	SettingsObj->SetStringField(TEXT("DefaultLockedSound"), UIForgeMCPPrivate::AssetPathOrEmpty(Theme->DefaultLockedSound));
 
 	TArray<TSharedPtr<FJsonValue>> GroupsArray;
 	for (const FUIForgeElementGroup& Group : Theme->ScreenGroups)
