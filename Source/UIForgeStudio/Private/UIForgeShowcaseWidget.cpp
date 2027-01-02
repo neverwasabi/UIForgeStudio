@@ -231,7 +231,7 @@ void UUIForgeShowcaseWidget::BuildShowcaseLayout()
 				if (UTextBlock* MainTitle = UIForgeShowcasePrivate::MakeText(
 					WidgetTree,
 					TEXT("Title_ShowcaseMain"),
-					TEXT("UI FORGE STUDIO 2.0 — UI MATERIAL LAB"),
+					TEXT("UI FORGE STUDIO 2.9 — UI MATERIAL LAB"),
 					22,
 					true,
 					FLinearColor(0.96f, 0.98f, 1.0f, 1.0f),
@@ -324,7 +324,7 @@ void UUIForgeShowcaseWidget::BuildShowcaseLayout()
 			UButton* TabBtn = CreateShowcaseButton(
 				UIForgeShowcasePrivate::TabButtonNames[Idx],
 				UIForgeShowcasePrivate::TabLabels[Idx],
-				FVector2D(185.0f, 44.0f),
+				FVector2D(226.0f, 48.0f),
 				InitialTint,
 				12);
 			LabTabButtons.Add(TabBtn);

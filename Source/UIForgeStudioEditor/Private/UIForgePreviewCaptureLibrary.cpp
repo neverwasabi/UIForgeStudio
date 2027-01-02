@@ -64,6 +64,32 @@
 
 namespace UIForgeCapturePrivate
 {
+	inline bool IsMutableAuthoringPackage(const UObject* Asset, bool bAllowPluginContent)
+	{
+		if (!IsValid(Asset))
+		{
+			return false;
+		}
+		if (FUIForgeWidgetTreeHelper::IsMutableGamePackage(Asset))
+		{
+			return true;
+		}
+		if (!bAllowPluginContent)
+		{
+			return false;
+		}
+		const UPackage* Pkg = Asset->GetOutermost();
+		if (!IsValid(Pkg) || Pkg == GetTransientPackage() || Pkg->HasAnyFlags(RF_Transient))
+		{
+			return false;
+		}
+		const FString PkgName = Pkg->GetName();
+		return FPackageName::IsValidLongPackageName(PkgName)
+			&& PkgName.StartsWith(TEXT("/UIForgeStudio/"), ESearchCase::CaseSensitive)
+			&& !PkgName.Contains(TEXT(".."))
+			&& !PkgName.Contains(TEXT("\\"));
+	}
+
 	inline void SyncMissingWidgetGuids(UWidgetBlueprint* WBP)
 	{
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 6
@@ -1110,6 +1136,12 @@ int32 UUIForgePreviewCaptureLibrary::PopulateWidgetBlueprintFromTheme(
 		FMath::IsFinite(BaseOrigin.X) ? BaseOrigin.X : 0.0f,
 		FMath::IsFinite(BaseOrigin.Y) ? BaseOrigin.Y : 0.0f);
 
+	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP) || !FUIForgeWidgetTreeHelper::IsMutableGamePackage(Theme))
+	{
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("PopulateWidgetBlueprintFromTheme: Refusing to mutate non-/Game/ asset ('%s' / '%s')."), *WidgetBP->GetPathName(), *Theme->GetPathName());
+		return 0;
+	}
+
 	FScopedTransaction Tx(NSLOCTEXT("UIForgePreviewCaptureLibrary", "PopulateFromThemeTx", "UI Forge: Populate Widget Blueprint From Theme"));
 	WidgetBP->Modify();
 	Tree->Modify();
@@ -1430,7 +1462,7 @@ int32 UUIForgePreviewCaptureLibrary::PopulateWidgetBlueprintFromTheme(
 	return SpawnedCount;
 }
 
-bool UUIForgePreviewCaptureLibrary::ResetWidgetBlueprintCanvas(UWidgetBlueprint* WidgetBP)
+bool UUIForgePreviewCaptureLibrary::ResetWidgetBlueprintCanvas(UWidgetBlueprint* WidgetBP, bool bAllowPluginContent)
 {
 	if (!IsInGameThread() || IsEngineExitRequested() || IsGarbageCollecting() || !UObjectInitialized())
 	{
@@ -1441,9 +1473,9 @@ bool UUIForgePreviewCaptureLibrary::ResetWidgetBlueprintCanvas(UWidgetBlueprint*
 		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("ResetWidgetBlueprintCanvas: Invalid WidgetBlueprint or WidgetTree."));
 		return false;
 	}
-	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	if (!UIForgeCapturePrivate::IsMutableAuthoringPackage(WidgetBP, bAllowPluginContent))
 	{
-		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("ResetWidgetBlueprintCanvas: Refusing to mutate non-/Game/ package '%s'."), *WidgetBP->GetPathName());
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("ResetWidgetBlueprintCanvas: Refusing to mutate package '%s'."), *WidgetBP->GetPathName());
 		return false;
 	}
 
@@ -1503,7 +1535,8 @@ UWidget* UUIForgePreviewCaptureLibrary::AddCanvasWidgetToBlueprint(
 	int32 FontSize,
 	float NumericValue,
 	bool bFlag,
-	float CornerRadius)
+	float CornerRadius,
+	bool bAllowPluginContent)
 {
 	if (!IsInGameThread() || IsEngineExitRequested() || IsGarbageCollecting() || !UObjectInitialized())
 	{
@@ -1513,9 +1546,9 @@ UWidget* UUIForgePreviewCaptureLibrary::AddCanvasWidgetToBlueprint(
 	{
 		return nullptr;
 	}
-	if (!FUIForgeWidgetTreeHelper::IsMutableGamePackage(WidgetBP))
+	if (!UIForgeCapturePrivate::IsMutableAuthoringPackage(WidgetBP, bAllowPluginContent))
 	{
-		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("AddCanvasWidgetToBlueprint: Refusing to mutate non-/Game/ package '%s'."), *WidgetBP->GetPathName());
+		UE_LOG(LogUIForgeStudioEditor, Warning, TEXT("AddCanvasWidgetToBlueprint: Refusing to mutate package '%s'."), *WidgetBP->GetPathName());
 		return nullptr;
 	}
 	if (!FUIForgeWidgetTreeHelper::IsValidBlueprintWidgetName(WidgetName.ToString()))
@@ -1752,6 +1785,9 @@ bool UUIForgePreviewCaptureLibrary::CaptureWidgetBlueprintWithThemeToPNG(
 			Ctrl->Tick(0.25f);
 		}
 	}
+
+	// Flush again AFTER ApplyUIForgeTheme assigns FontMaterial/MD_UI overlay shaders so Capture #1 never renders black fallback shaders.
+	UIForgeCapturePrivate::FlushPendingCompilation();
 
 	const bool bOk = CaptureUserWidgetToPNG(Widget.Get(), SafeOutputPath, Width, Height);
 

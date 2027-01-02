@@ -1165,7 +1165,13 @@ FUIForgeWidgetCRUDResult FUIForgeWidgetTreeHelper::AddWidget(
 
 		if (Spec.bVisible.IsSet())
 		{
-			NewWidget->SetVisibility(Spec.bVisible.GetValue() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+			const bool bVis = Spec.bVisible.GetValue();
+			const bool bNonInteractiveLeaf = NewWidget->IsA<UTextBlock>() || NewWidget->IsA<UImage>();
+			NewWidget->SetVisibility(bVis ? (bNonInteractiveLeaf ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Visible) : ESlateVisibility::Collapsed);
+		}
+		else if (NewWidget->IsA<UTextBlock>() || NewWidget->IsA<UImage>())
+		{
+			NewWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 
 		UPanelSlot* NewSlot = nullptr;

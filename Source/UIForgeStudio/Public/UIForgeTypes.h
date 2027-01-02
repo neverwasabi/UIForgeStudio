@@ -333,6 +333,14 @@ struct UIFORGESTUDIO_API FUIForgeElementStyle
 	bool bVisible = true;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "01. Layout, Position & Transform",
+		meta = (ToolTip = "When true on non-interactive visuals (Image, Text, Panel, Bar), sets HitTestInvisible so hover and clicks pass straight through to buttons underneath while remaining selectable in Studio EDIT mode."))
+	bool bClickThrough = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "01. Layout, Position & Transform",
+		meta = (ToolTip = "Optional UButton element name on this screen to treat this visual as a painted decal on: automatically forces Click-Through and scales/moves in lockstep with the host button's hover, press, and motion FX."))
+	FName FollowButtonElement = NAME_None;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "01. Layout, Position & Transform",
 		meta = (ToolTip = "Overrides the Canvas Slot anchor and alignment using AnchorPreset."))
 	bool bOverrideAnchor = false;
 
@@ -448,6 +456,11 @@ struct UIFORGESTUDIO_API FUIForgeElementStyle
 		meta = (EditCondition = "bUse9Slice && bUsePixelSliceMargin",
 			ToolTip = "Pixel-space 9-slice border insets (LeftPx, TopPx, RightPx, BottomPx, clamped >= 0). Converted safely to 0..0.49 normalized UV ratios."))
 	FMargin SliceMarginPx = FMargin(16.0f, 16.0f, 16.0f, 16.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "02. Color & Sprites",
+		meta = (EditCondition = "bUse9Slice", ClampMin = "0.05", ClampMax = "2.0", Delta = "0.02",
+			ToolTip = "Visual thickness multiplier (0.05..2.0) for 9-slice corner and border caps. Lower values shrink chunky high-res borders cleanly on compact widgets without needing Render Scale hacks."))
+	float NineSliceBorderScale = 1.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "03. Procedural Material & Wave FX",
 		meta = (ToolTip = "UI-domain (MD_UI) material or material instance used in the idle/default state."))
@@ -753,6 +766,7 @@ struct UIFORGESTUDIO_API FUIForgeRegisteredWidget
 	float BaseRenderAngle = 0.0f;
 	int32 BaseZOrder = 0;
 	ESlateVisibility BaseVisibility = ESlateVisibility::Visible;
+	ESlateVisibility BaseVisualVisibility = ESlateVisibility::Visible;
 
 	bool bBaseWidthOverride = false;
 	float BaseWidthOverride = 0.0f;

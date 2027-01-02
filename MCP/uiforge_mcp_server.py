@@ -1051,12 +1051,12 @@ TOOL_DEFS: list[dict[str, Any]] = [
                 "style": {
                     "type": "object",
                     "description": (
-                        "Partial FUIForgeElementStyle fields (v2.9.0): bVisible, bLocked, bOverrideAnchor, AnchorPreset, "
+                        "Partial FUIForgeElementStyle fields (v2.9.0): bVisible, bClickThrough, FollowButtonElement, bLocked, bOverrideAnchor, AnchorPreset, "
                         "PositionOffset, SizeOverride, Scale2D, RotationAngle, bOverrideZOrder, ZOrder, bAllowOverhang, "
                         "TintColor, HueShift (-180..180), Saturation (0..2), Brightness (0.2..2.0), "
                         "8 sprites (IdleSprite, HoveredSprite, PressedSprite, DisabledSprite, ActiveSprite, "
                         "ActiveHoveredSprite, ActivePressedSprite, ActiveDisabledSprite), "
-                        "bUse9Slice, bUseGlobalSliceMargin, SliceMargin, nine_slice_px ({enabled, left_px, top_px, right_px, bottom_px}), "
+                        "bUse9Slice, bUseGlobalSliceMargin, SliceMargin, NineSliceBorderScale (0.05..2.0), nine_slice_px ({enabled, left_px, top_px, right_px, bottom_px, border_scale}), "
                         "4 materials (IdleMaterial, HoveredMaterial, PressedMaterial, ActiveMaterial), "
                         "bEnableMaterialAnimation, AnimSpeedMultiplier, bOverrideShaderFX, WaveAmplitude, GlowIntensity, "
                         "material_fx ({enabled, WaveAmplitude, LiquidSpeed, GlowIntensity, FrothDensity, BorderThickness, BevelRadius, TintColor}), "

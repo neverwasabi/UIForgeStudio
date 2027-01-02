@@ -11,8 +11,27 @@
 namespace UIForgeCanvasPrivate
 {
 	constexpr float RulerSize = 20.0f;
-	constexpr float HandleHalf = 5.5f;
+	constexpr float SelectionOutset = 1.5f;
+	constexpr float HandleHalf = 3.5f;
+	constexpr float HandleOutwardPush = 4.0f;
 	constexpr float HandleHitRadius = 11.0f;
+
+	void ComputeHandlePositions(const FUIForgeCanvasElementRect& Rect, FVector2D OutPos[8])
+	{
+		const FVector2D P0 = Rect.TopLeft;
+		const FVector2D P1 = Rect.TopLeft + Rect.Size;
+		const FVector2D Mid = (P0 + P1) * 0.5;
+		const double Push = HandleOutwardPush;
+		// Order: NW, N, NE, E, SE, S, SW, W
+		OutPos[0] = FVector2D(P0.X - Push, P0.Y - Push);
+		OutPos[1] = FVector2D(Mid.X,       P0.Y - Push);
+		OutPos[2] = FVector2D(P1.X + Push, P0.Y - Push);
+		OutPos[3] = FVector2D(P1.X + Push, Mid.Y);
+		OutPos[4] = FVector2D(P1.X + Push, P1.Y + Push);
+		OutPos[5] = FVector2D(Mid.X,       P1.Y + Push);
+		OutPos[6] = FVector2D(P0.X - Push, P1.Y + Push);
+		OutPos[7] = FVector2D(P0.X - Push, Mid.Y);
+	}
 
 	void DrawLine(
 		FSlateWindowElementList& OutDrawElements,
@@ -28,6 +47,37 @@ namespace UIForgeCanvasPrivate
 		Pts.Add(FVector2f(A));
 		Pts.Add(FVector2f(B));
 		FSlateDrawElement::MakeLines(OutDrawElements, LayerId, Geo.ToPaintGeometry(), Pts, ESlateDrawEffect::None, Color, false, Thickness);
+	}
+
+	void DrawCornerTicks(
+		FSlateWindowElementList& OutDrawElements,
+		int32 LayerId,
+		const FGeometry& Geo,
+		const FVector2D& Pos,
+		const FVector2D& Size,
+		const FLinearColor& Color,
+		float Thickness = 1.0f,
+		float LegLen = 6.0f,
+		float Outset = SelectionOutset)
+	{
+		if (Size.X <= 0.5 || Size.Y <= 0.5)
+		{
+			return;
+		}
+		const FVector2D TL = Pos - FVector2D(Outset, Outset);
+		const FVector2D BR = Pos + Size + FVector2D(Outset, Outset);
+		const FVector2D TR(BR.X, TL.Y);
+		const FVector2D BL(TL.X, BR.Y);
+		const double LegX = FMath::Min(static_cast<double>(LegLen), FMath::Max(0.0, (BR.X - TL.X) * 0.5));
+		const double LegY = FMath::Min(static_cast<double>(LegLen), FMath::Max(0.0, (BR.Y - TL.Y) * 0.5));
+		DrawLine(OutDrawElements, LayerId, Geo, TL, TL + FVector2D(LegX, 0.0), Color, Thickness);
+		DrawLine(OutDrawElements, LayerId, Geo, TL, TL + FVector2D(0.0, LegY), Color, Thickness);
+		DrawLine(OutDrawElements, LayerId, Geo, TR, TR + FVector2D(-LegX, 0.0), Color, Thickness);
+		DrawLine(OutDrawElements, LayerId, Geo, TR, TR + FVector2D(0.0, LegY), Color, Thickness);
+		DrawLine(OutDrawElements, LayerId, Geo, BR, BR + FVector2D(-LegX, 0.0), Color, Thickness);
+		DrawLine(OutDrawElements, LayerId, Geo, BR, BR + FVector2D(0.0, -LegY), Color, Thickness);
+		DrawLine(OutDrawElements, LayerId, Geo, BL, BL + FVector2D(LegX, 0.0), Color, Thickness);
+		DrawLine(OutDrawElements, LayerId, Geo, BL, BL + FVector2D(0.0, -LegY), Color, Thickness);
 	}
 
 	void DrawBoxOutline(
@@ -194,6 +244,8 @@ void SUIForgeCanvasOverlay::Construct(const FArguments& InArgs)
 	SelectedElementAttr = InArgs._SelectedElement;
 	bAllowInteractionAttr = InArgs._bAllowInteraction;
 	bPassThroughModeAttr = InArgs._bPassThroughMode;
+	bShowNineSliceGuidesAttr = InArgs._bShowNineSliceGuides;
+	bShowSelectionChromeAttr = InArgs._bShowSelectionChrome;
 
 	SetClipping(EWidgetClipping::ClipToBoundsAlways);
 
@@ -206,6 +258,7 @@ void SUIForgeCanvasOverlay::Construct(const FArguments& InArgs)
 	OnElementContextMenu = InArgs._OnElementContextMenu;
 	OnGuidesChanged = InArgs._OnGuidesChanged;
 	OnQueryDragMetrics = InArgs._OnQueryDragMetrics;
+	OnToggleSelectionChrome = InArgs._OnToggleSelectionChrome;
 
 	CanvasDimensions = FVector2D(CanvasWidth, CanvasHeight);
 
@@ -385,28 +438,22 @@ SUIForgeCanvasOverlay::EDragMode SUIForgeCanvasOverlay::HitTestHandles(const FVe
 {
 	const FVector2D P0 = Rect.TopLeft;
 	const FVector2D P1 = Rect.TopLeft + Rect.Size;
-	const FVector2D Mid = (P0 + P1) * 0.5f;
-
-	struct FHandleDef { FVector2D Pos; EDragMode Mode; };
-	const FHandleDef Handles[] = {
-		{ FVector2D(P0.X, P0.Y), EDragMode::ResizeNW },
-		{ FVector2D(Mid.X, P0.Y), EDragMode::ResizeN },
-		{ FVector2D(P1.X, P0.Y), EDragMode::ResizeNE },
-		{ FVector2D(P1.X, Mid.Y), EDragMode::ResizeE },
-		{ FVector2D(P1.X, P1.Y), EDragMode::ResizeSE },
-		{ FVector2D(Mid.X, P1.Y), EDragMode::ResizeS },
-		{ FVector2D(P0.X, P1.Y), EDragMode::ResizeSW },
-		{ FVector2D(P0.X, Mid.Y), EDragMode::ResizeW }
-	};
 
 	const bool bCanResize = (Rect.bHasCanvasSlot || Rect.bHasSizeBox);
 	if (bCanResize)
 	{
-		for (const FHandleDef& H : Handles)
+		FVector2D HandlePos[8];
+		UIForgeCanvasPrivate::ComputeHandlePositions(Rect, HandlePos);
+		static const EDragMode Modes[8] = {
+			EDragMode::ResizeNW, EDragMode::ResizeN, EDragMode::ResizeNE, EDragMode::ResizeE,
+			EDragMode::ResizeSE, EDragMode::ResizeS, EDragMode::ResizeSW, EDragMode::ResizeW
+		};
+		const double HitRadSq = UIForgeCanvasPrivate::HandleHitRadius * UIForgeCanvasPrivate::HandleHitRadius;
+		for (int32 i = 0; i < 8; ++i)
 		{
-			if (FVector2D::DistSquared(LocalPos, H.Pos) <= UIForgeCanvasPrivate::HandleHitRadius * UIForgeCanvasPrivate::HandleHitRadius)
+			if (FVector2D::DistSquared(LocalPos, HandlePos[i]) <= HitRadSq)
 			{
-				return H.Mode;
+				return Modes[i];
 			}
 		}
 	}
@@ -851,47 +898,180 @@ int32 SUIForgeCanvasOverlay::OnPaint(
 			UIForgeCanvasPrivate::DrawFilledRect(OutDrawElements, OverlayLayer + 8, AllottedGeometry, FVector2D(ChipRightX, 1.0f), FVector2D(PLW, 18.0f), AccentP);
 			UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 8, AllottedGeometry, FVector2D(ChipRightX, 1.0f), FVector2D(PLW, 18.0f), TxtPrimary, 1.0f);
 			UIForgeCanvasPrivate::DrawLabel(OutDrawElements, OverlayLayer + 9, AllottedGeometry, FVector2D(ChipRightX + 7.0f, 1.0f), PLText, TxtOnAccent, 9);
+			ChipRightX -= 8.0f;
+		}
+		if (!bPassThroughModeAttr.Get(false) && !bShowSelectionChromeAttr.Get(true))
+		{
+			const FString BHText = TEXT("BOX HIDDEN (H)");
+			const float BHW = 112.0f;
+			if (ChipRightX - BHW >= UIForgeCanvasPrivate::RulerSize + 4.0f)
+			{
+				ChipRightX -= BHW;
+				UIForgeCanvasPrivate::DrawFilledRect(OutDrawElements, OverlayLayer + 8, AllottedGeometry, FVector2D(ChipRightX, 1.0f), FVector2D(BHW, 18.0f), ChipBg);
+				UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 8, AllottedGeometry, FVector2D(ChipRightX, 1.0f), FVector2D(BHW, 18.0f), AccentS, 1.0f);
+				UIForgeCanvasPrivate::DrawLabel(OutDrawElements, OverlayLayer + 9, AllottedGeometry, FVector2D(ChipRightX + 7.0f, 1.0f), BHText, AccentS, 9);
+			}
 		}
 	}
 
-	// 6. Selected Element Highlight Box + 8 Resize Handles (hidden in live TEST pass-through mode)
+	// 6. Selected Element Highlight (outward-offset thin resting frame, auto-ghost corner ticks + neighbor gap readouts while dragging/resizing, or hidden via H / Box toggle)
 	const FName SelName = SelectedElementAttr.Get(NAME_None);
-	if (!bPassThroughModeAttr.Get(false))
+	if (!bPassThroughModeAttr.Get(false) && bShowSelectionChromeAttr.Get(true))
 	{
 		if (const FUIForgeCanvasElementRect* SelRect = FindRect(SelName))
 		{
-			const FLinearColor SelGlow(AccentP.R, AccentP.G, AccentP.B, 0.25f);
-			const FLinearColor SelSolid(AccentP.R, AccentP.G, AccentP.B, 0.98f);
-			UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 5, AllottedGeometry, SelRect->TopLeft - FVector2D(3.0f, 3.0f), SelRect->Size + FVector2D(6.0f, 6.0f), SelGlow, 4.0f);
-			UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 6, AllottedGeometry, SelRect->TopLeft, SelRect->Size, SelSolid, 2.0f);
+			const bool bActivelyTransforming = (ActiveDragMode != EDragMode::None
+				&& ActiveDragMode != EDragMode::MoveVGuide
+				&& ActiveDragMode != EDragMode::MoveHGuide
+				&& bDragMoved);
+			const FLinearColor SelSolid(AccentP.R, AccentP.G, AccentP.B, bActivelyTransforming ? 0.72f : 0.90f);
 
-			// H2: Only draw 8 resize handles when the widget has a non-stretched CanvasPanelSlot or SizeBox override.
-			if (SelRect->bHasCanvasSlot || SelRect->bHasSizeBox)
+			if (bActivelyTransforming)
 			{
-				const FVector2D P0 = SelRect->TopLeft;
-				const FVector2D P1 = SelRect->TopLeft + SelRect->Size;
-				const FVector2D Mid = (P0 + P1) * 0.5f;
-				const FVector2D HandlePoints[] = {
-					FVector2D(P0.X, P0.Y), FVector2D(Mid.X, P0.Y), FVector2D(P1.X, P0.Y), FVector2D(P1.X, Mid.Y),
-					FVector2D(P1.X, P1.Y), FVector2D(Mid.X, P1.Y), FVector2D(P0.X, P1.Y), FVector2D(P0.X, Mid.Y)
-				};
-				const float HS = UIForgeCanvasPrivate::HandleHalf;
-				for (const FVector2D& HP : HandlePoints)
+				// Auto-ghost chrome: razor-thin 1px outward L-corner ticks so 100% of real art edges stay visible!
+				UIForgeCanvasPrivate::DrawCornerTicks(OutDrawElements, OverlayLayer + 6, AllottedGeometry, SelRect->TopLeft, SelRect->Size, SelSolid, 1.0f, 6.0f, UIForgeCanvasPrivate::SelectionOutset);
+
+				// Live neighbor gap readouts (0..24px facing edges with >=4px perpendicular overlap)
+				constexpr double MaxGapPx = 24.0;
+				constexpr double MinOverlapPx = 4.0;
+				const double FullAreaThresh = 0.85 * static_cast<double>(W) * static_cast<double>(H);
+				const FVector2D S0 = SelRect->TopLeft;
+				const FVector2D S1 = SelRect->TopLeft + SelRect->Size;
+
+				struct FGapHit { bool bFound = false; double Gap = MaxGapPx + 1.0; FVector2D A = FVector2D::ZeroVector; FVector2D B = FVector2D::ZeroVector; bool bHoriz = true; };
+				FGapHit GapL, GapR, GapT, GapB;
+
+				for (const FUIForgeCanvasElementRect& N : ElementRects)
 				{
-					UIForgeCanvasPrivate::DrawFilledRect(OutDrawElements, OverlayLayer + 7, AllottedGeometry, HP - FVector2D(HS, HS), FVector2D(HS * 2.0f, HS * 2.0f), ChipBg);
-					UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 8, AllottedGeometry, HP - FVector2D(HS, HS), FVector2D(HS * 2.0f, HS * 2.0f), SelSolid, 1.6f);
+					if (N.ElementName == SelName || N.ElementName == SelRect->ParentElementName || N.ParentElementName == SelName)
+					{
+						continue;
+					}
+					if (N.Size.X < 2.0 || N.Size.Y < 2.0 || (N.Size.X * N.Size.Y) >= FullAreaThresh)
+					{
+						continue;
+					}
+					const FVector2D N0 = N.TopLeft;
+					const FVector2D N1 = N.TopLeft + N.Size;
+
+					const double OverlapY = FMath::Min(S1.Y, N1.Y) - FMath::Max(S0.Y, N0.Y);
+					if (OverlapY >= MinOverlapPx)
+					{
+						const double MidY = 0.5 * (FMath::Max(S0.Y, N0.Y) + FMath::Min(S1.Y, N1.Y));
+						if (N1.X <= S0.X)
+						{
+							const double G = S0.X - N1.X;
+							if (G <= MaxGapPx && G < GapL.Gap) { GapL = { true, G, FVector2D(N1.X, MidY), FVector2D(S0.X, MidY), true }; }
+						}
+						else if (N0.X >= S1.X)
+						{
+							const double G = N0.X - S1.X;
+							if (G <= MaxGapPx && G < GapR.Gap) { GapR = { true, G, FVector2D(S1.X, MidY), FVector2D(N0.X, MidY), true }; }
+						}
+					}
+
+					const double OverlapX = FMath::Min(S1.X, N1.X) - FMath::Max(S0.X, N0.X);
+					if (OverlapX >= MinOverlapPx)
+					{
+						const double MidX = 0.5 * (FMath::Max(S0.X, N0.X) + FMath::Min(S1.X, N1.X));
+						if (N1.Y <= S0.Y)
+						{
+							const double G = S0.Y - N1.Y;
+							if (G <= MaxGapPx && G < GapT.Gap) { GapT = { true, G, FVector2D(MidX, N1.Y), FVector2D(MidX, S0.Y), false }; }
+						}
+						else if (N0.Y >= S1.Y)
+						{
+							const double G = N0.Y - S1.Y;
+							if (G <= MaxGapPx && G < GapB.Gap) { GapB = { true, G, FVector2D(MidX, S1.Y), FVector2D(MidX, N0.Y), false }; }
+						}
+					}
+				}
+
+				const FLinearColor GapCol(0.13f, 0.88f, 0.96f, 0.92f);
+				const FGapHit Gaps[4] = { GapL, GapR, GapT, GapB };
+				for (const FGapHit& GH : Gaps)
+				{
+					if (!GH.bFound || !FMath::IsFinite(GH.Gap)) { continue; }
+					UIForgeCanvasPrivate::DrawLine(OutDrawElements, OverlayLayer + 7, AllottedGeometry, GH.A, GH.B, GapCol, 1.0f);
+					if (GH.bHoriz)
+					{
+						UIForgeCanvasPrivate::DrawLine(OutDrawElements, OverlayLayer + 7, AllottedGeometry, GH.A + FVector2D(0.0, -3.0), GH.A + FVector2D(0.0, 3.0), GapCol, 1.0f);
+						UIForgeCanvasPrivate::DrawLine(OutDrawElements, OverlayLayer + 7, AllottedGeometry, GH.B + FVector2D(0.0, -3.0), GH.B + FVector2D(0.0, 3.0), GapCol, 1.0f);
+					}
+					else
+					{
+						UIForgeCanvasPrivate::DrawLine(OutDrawElements, OverlayLayer + 7, AllottedGeometry, GH.A + FVector2D(-3.0, 0.0), GH.A + FVector2D(3.0, 0.0), GapCol, 1.0f);
+						UIForgeCanvasPrivate::DrawLine(OutDrawElements, OverlayLayer + 7, AllottedGeometry, GH.B + FVector2D(-3.0, 0.0), GH.B + FVector2D(3.0, 0.0), GapCol, 1.0f);
+					}
+					if (bGeoValidForLabels)
+					{
+						const FString GText = FString::Printf(TEXT("%.0fpx"), GH.Gap);
+						const float PillW = 40.0f;
+						const float PillH = 15.0f;
+						const FVector2D Mid = (GH.A + GH.B) * 0.5;
+						const float PX = FMath::Clamp(static_cast<float>(Mid.X) - PillW * 0.5f, UIForgeCanvasPrivate::RulerSize + 2.0f, FMath::Max(W - PillW - 2.0f, UIForgeCanvasPrivate::RulerSize + 2.0f));
+						const float PY = FMath::Clamp(static_cast<float>(Mid.Y) + (GH.bHoriz ? -PillH - 3.0f : -PillH * 0.5f), UIForgeCanvasPrivate::RulerSize + 2.0f, FMath::Max(H - PillH - 2.0f, UIForgeCanvasPrivate::RulerSize + 2.0f));
+						UIForgeCanvasPrivate::DrawFilledRect(OutDrawElements, OverlayLayer + 8, AllottedGeometry, FVector2D(PX, PY), FVector2D(PillW, PillH), ChipBg);
+						UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 8, AllottedGeometry, FVector2D(PX, PY), FVector2D(PillW, PillH), GapCol, 1.0f);
+						UIForgeCanvasPrivate::DrawLabel(OutDrawElements, OverlayLayer + 9, AllottedGeometry, FVector2D(PX + 4.0f, PY), GText, GapCol, 9);
+					}
+				}
+			}
+			else
+			{
+				// Resting state: razor-thin 1px frame offset +1.5px OUTSIDE bounds (no 4px inner glow!)
+				const float Outset = UIForgeCanvasPrivate::SelectionOutset;
+				UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 6, AllottedGeometry,
+					SelRect->TopLeft - FVector2D(Outset, Outset),
+					SelRect->Size + FVector2D(Outset * 2.0f, Outset * 2.0f),
+					SelSolid, 1.0f);
+
+				// Live dashed 9-slice cut-line preview on non-rotated widgets with active 9-slice
+				if (bShowNineSliceGuidesAttr.Get(true) && SelRect->bHasActive9Slice && !SelRect->bIsRotated
+					&& SelRect->Size.X > 8.0 && SelRect->Size.Y > 8.0)
+				{
+					const FLinearColor SliceCol(0.98f, 0.72f, 0.16f, 0.90f);
+					const float MaxX = static_cast<float>(SelRect->Size.X) * 0.49f;
+					const float MaxY = static_cast<float>(SelRect->Size.Y) * 0.49f;
+					const float CutL = FMath::IsFinite(SelRect->NineSliceRenderedPx.Left) ? FMath::Clamp(SelRect->NineSliceRenderedPx.Left, 0.0f, MaxX) : 0.0f;
+					const float CutT = FMath::IsFinite(SelRect->NineSliceRenderedPx.Top) ? FMath::Clamp(SelRect->NineSliceRenderedPx.Top, 0.0f, MaxY) : 0.0f;
+					const float CutR = FMath::IsFinite(SelRect->NineSliceRenderedPx.Right) ? FMath::Clamp(SelRect->NineSliceRenderedPx.Right, 0.0f, MaxX) : 0.0f;
+					const float CutB = FMath::IsFinite(SelRect->NineSliceRenderedPx.Bottom) ? FMath::Clamp(SelRect->NineSliceRenderedPx.Bottom, 0.0f, MaxY) : 0.0f;
+					const FVector2D P0 = SelRect->TopLeft;
+					const FVector2D P1 = SelRect->TopLeft + SelRect->Size;
+					if (CutL > 0.5f) { UIForgeCanvasPrivate::DrawDashedLine(OutDrawElements, OverlayLayer + 6, AllottedGeometry, FVector2D(P0.X + CutL, P0.Y), FVector2D(P0.X + CutL, P1.Y), SliceCol, 1.3f, 5.0f, 4.0f); }
+					if (CutR > 0.5f) { UIForgeCanvasPrivate::DrawDashedLine(OutDrawElements, OverlayLayer + 6, AllottedGeometry, FVector2D(P1.X - CutR, P0.Y), FVector2D(P1.X - CutR, P1.Y), SliceCol, 1.3f, 5.0f, 4.0f); }
+					if (CutT > 0.5f) { UIForgeCanvasPrivate::DrawDashedLine(OutDrawElements, OverlayLayer + 6, AllottedGeometry, FVector2D(P0.X, P0.Y + CutT), FVector2D(P1.X, P0.Y + CutT), SliceCol, 1.3f, 5.0f, 4.0f); }
+					if (CutB > 0.5f) { UIForgeCanvasPrivate::DrawDashedLine(OutDrawElements, OverlayLayer + 6, AllottedGeometry, FVector2D(P0.X, P1.Y - CutB), FVector2D(P1.X, P1.Y - CutB), SliceCol, 1.3f, 5.0f, 4.0f); }
+				}
+
+				// H2: Only draw 8 compact outward-pushed handles when the widget has a non-stretched CanvasPanelSlot or SizeBox override.
+				if (SelRect->bHasCanvasSlot || SelRect->bHasSizeBox)
+				{
+					FVector2D HandlePoints[8];
+					UIForgeCanvasPrivate::ComputeHandlePositions(*SelRect, HandlePoints);
+					const float HS = UIForgeCanvasPrivate::HandleHalf;
+					const FLinearColor HollowBg(ChipBg.R, ChipBg.G, ChipBg.B, 0.65f);
+					for (const FVector2D& HP : HandlePoints)
+					{
+						UIForgeCanvasPrivate::DrawFilledRect(OutDrawElements, OverlayLayer + 7, AllottedGeometry, HP - FVector2D(HS, HS), FVector2D(HS * 2.0f, HS * 2.0f), HollowBg);
+						UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 8, AllottedGeometry, HP - FVector2D(HS, HS), FVector2D(HS * 2.0f, HS * 2.0f), SelSolid, 1.2f);
+					}
 				}
 			}
 
-			// Chip label above top-left corner
+			// Chip label clear of outward top/bottom handles and clamped within canvas bounds
 			if (bGeoValidForLabels)
 			{
 				const FString ChipText = FString::Printf(TEXT("%s  %.0f×%.0f"), *SelName.ToString(), SelRect->Size.X, SelRect->Size.Y);
-				const float ChipY = (SelRect->TopLeft.Y > 44.0f) ? (SelRect->TopLeft.Y - 22.0f) : (SelRect->TopLeft.Y + SelRect->Size.Y + 4.0f);
 				const float ChipW = FMath::Clamp(static_cast<float>(ChipText.Len()) * 6.5f + 12.0f, 88.0f, 360.0f);
-				UIForgeCanvasPrivate::DrawFilledRect(OutDrawElements, OverlayLayer + 7, AllottedGeometry, FVector2D(SelRect->TopLeft.X, ChipY), FVector2D(ChipW, 19.0f), SelSolid);
-				UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 7, AllottedGeometry, FVector2D(SelRect->TopLeft.X, ChipY), FVector2D(ChipW, 19.0f), TxtPrimary, 1.0f);
-				UIForgeCanvasPrivate::DrawLabel(OutDrawElements, OverlayLayer + 8, AllottedGeometry, FVector2D(SelRect->TopLeft.X + 6.0f, ChipY + 1.0f), ChipText, TxtOnAccent, 9);
+				const float RawChipY = (SelRect->TopLeft.Y > 52.0f) ? (SelRect->TopLeft.Y - 30.0f) : (SelRect->TopLeft.Y + SelRect->Size.Y + 12.0f);
+				const float ChipX = FMath::Clamp(static_cast<float>(SelRect->TopLeft.X), UIForgeCanvasPrivate::RulerSize + 2.0f, FMath::Max(W - ChipW - 2.0f, UIForgeCanvasPrivate::RulerSize + 2.0f));
+				const float ChipY = FMath::Clamp(RawChipY, UIForgeCanvasPrivate::RulerSize + 2.0f, FMath::Max(H - 21.0f, UIForgeCanvasPrivate::RulerSize + 2.0f));
+				const FLinearColor ChipFill(SelSolid.R, SelSolid.G, SelSolid.B, bActivelyTransforming ? 0.85f : 0.95f);
+				UIForgeCanvasPrivate::DrawFilledRect(OutDrawElements, OverlayLayer + 7, AllottedGeometry, FVector2D(ChipX, ChipY), FVector2D(ChipW, 19.0f), ChipFill);
+				UIForgeCanvasPrivate::DrawBoxOutline(OutDrawElements, OverlayLayer + 7, AllottedGeometry, FVector2D(ChipX, ChipY), FVector2D(ChipW, 19.0f), TxtPrimary, 1.0f);
+				UIForgeCanvasPrivate::DrawLabel(OutDrawElements, OverlayLayer + 8, AllottedGeometry, FVector2D(ChipX + 6.0f, ChipY + 1.0f), ChipText, TxtOnAccent, 9);
 			}
 		}
 	}
@@ -959,7 +1139,7 @@ FReply SUIForgeCanvasOverlay::OnPreviewMouseButtonDown(const FGeometry& MyGeomet
 		}
 
 		FName HitElem = HitTestElementBody(LocalPos, bCtrlDown);
-		if (HitElem.IsNone() && !CurrentSel.IsNone())
+		if (HitElem.IsNone() && !CurrentSel.IsNone() && bShowSelectionChromeAttr.Get(true))
 		{
 			if (const FUIForgeCanvasElementRect* CurRect = FindRect(CurrentSel))
 			{
@@ -980,6 +1160,16 @@ FReply SUIForgeCanvasOverlay::OnPreviewMouseButtonDown(const FGeometry& MyGeomet
 
 	auto BeginDragForRect = [this, &LocalPos](FName TargetName, const FUIForgeCanvasElementRect& SelRect, EDragMode HitMode) -> FReply
 	{
+		const FVector2D SafeInitScale(
+			(FMath::IsFinite(SelRect.RenderScale.X) ? FMath::Max(FMath::Abs(SelRect.RenderScale.X), 0.05) : 1.0),
+			(FMath::IsFinite(SelRect.RenderScale.Y) ? FMath::Max(FMath::Abs(SelRect.RenderScale.Y), 0.05) : 1.0));
+		const FVector2D UnscaledRectSize(
+			(SelRect.UnscaledLocalSize.X > 4.0 && FMath::IsFinite(SelRect.UnscaledLocalSize.X))
+				? SelRect.UnscaledLocalSize.X
+				: (FMath::IsFinite(SelRect.Size.X) ? (SelRect.Size.X / SafeInitScale.X) : 0.0),
+			(SelRect.UnscaledLocalSize.Y > 4.0 && FMath::IsFinite(SelRect.UnscaledLocalSize.Y))
+				? SelRect.UnscaledLocalSize.Y
+				: (FMath::IsFinite(SelRect.Size.Y) ? (SelRect.Size.Y / SafeInitScale.Y) : 0.0));
 		// Always pull freshest live offset/size so repeated drags, SpinBox edits & Ctrl+Z never jump from stale metrics.
 		FVector2D FreshOffset = FVector2D::ZeroVector;
 		FVector2D FreshSize = FVector2D::ZeroVector;
@@ -991,27 +1181,26 @@ FReply SUIForgeCanvasOverlay::OnPreviewMouseButtonDown(const FGeometry& MyGeomet
 		else
 		{
 			CurrentKnownOffset = FVector2D::ZeroVector;
-			CurrentKnownSize = SelRect.Size;
+			CurrentKnownSize = UnscaledRectSize;
 		}
 
 		ActiveDragMode = HitMode;
 		DragElementName = TargetName;
-		const FVector2D SafeInitScale(
-			FMath::Max(FMath::Abs(SelRect.RenderScale.X), 0.05),
-			FMath::Max(FMath::Abs(SelRect.RenderScale.Y), 0.05));
-		const FVector2D UnscaledRectSize(
-			FMath::IsFinite(SelRect.Size.X) ? (SelRect.Size.X / SafeInitScale.X) : 0.0,
-			FMath::IsFinite(SelRect.Size.Y) ? (SelRect.Size.Y / SafeInitScale.Y) : 0.0);
 		DragStartLocalPos = LocalPos;
 		DragThresholdOrigin = LocalPos;
 		bDragMoved = false;
 		DragStartOffset = CurrentKnownOffset;
-		DragStartSize = (CurrentKnownSize.X > 4.0 && CurrentKnownSize.Y > 4.0) ? CurrentKnownSize : UnscaledRectSize;
+		DragStartSize = FVector2D(
+			(CurrentKnownSize.X > 4.0 && FMath::IsFinite(CurrentKnownSize.X)) ? CurrentKnownSize.X : UnscaledRectSize.X,
+			(CurrentKnownSize.Y > 4.0 && FMath::IsFinite(CurrentKnownSize.Y)) ? CurrentKnownSize.Y : UnscaledRectSize.Y);
 		DragStartRectTopLeft = SelRect.TopLeft;
 		DragStartRectSize = SelRect.Size;
 		DragStartAlignment = SelRect.Alignment;
 		DragStartHasCanvasSlot = SelRect.bHasCanvasSlot;
 		DragStartRenderScale = SafeInitScale;
+		DragStartRenderPivot = FVector2D(
+			FMath::IsFinite(SelRect.RenderPivot.X) ? FMath::Clamp(SelRect.RenderPivot.X, 0.0, 1.0) : 0.5,
+			FMath::IsFinite(SelRect.RenderPivot.Y) ? FMath::Clamp(SelRect.RenderPivot.Y, 0.0, 1.0) : 0.5);
 		SnappedVGuideIndex = INDEX_NONE;
 		SnappedHGuideIndex = INDEX_NONE;
 		ActiveTransaction = MakeUnique<FScopedTransaction>(
@@ -1023,8 +1212,8 @@ FReply SUIForgeCanvasOverlay::OnPreviewMouseButtonDown(const FGeometry& MyGeomet
 
 	const FUIForgeCanvasElementRect* SelRect = FindRect(CurrentSel);
 
-	// 1. Check ONLY the 8 resize handles first (not the body).
-	if (SelRect && !bCtrlDown && !bAltDown)
+	// 1. Check ONLY the 8 resize handles first (not the body; skip when selection chrome is hidden).
+	if (SelRect && bShowSelectionChromeAttr.Get(true) && !bCtrlDown && !bAltDown)
 	{
 		const EDragMode HandleMode = HitTestHandles(LocalPos, *SelRect);
 		if (HandleMode != EDragMode::None && HandleMode != EDragMode::Move)
@@ -1224,11 +1413,13 @@ FReply SUIForgeCanvasOverlay::OnMouseMove(const FGeometry& MyGeometry, const FPo
 		return FReply::Handled();
 	}
 
-	// Resize handles — account for RenderScale and anchor/alignment so the opposite corner stays pinned on all 8 handles.
+	// Resize handles — account for RenderScale, RenderTransformPivot, and slot alignment
+	// so the opposite edge stays strictly pinned across all 8 handles at any SX/SY scale.
 	const FVector2D SafeScale(
-		FMath::Max(FMath::Abs(DragStartRenderScale.X), 0.05),
-		FMath::Max(FMath::Abs(DragStartRenderScale.Y), 0.05));
-	const FVector2D UnscaledDelta(Delta.X / SafeScale.X, Delta.Y / SafeScale.Y);
+		FMath::IsFinite(DragStartRenderScale.X) ? FMath::Max(FMath::Abs(DragStartRenderScale.X), 0.05) : 1.0,
+		FMath::IsFinite(DragStartRenderScale.Y) ? FMath::Max(FMath::Abs(DragStartRenderScale.Y), 0.05) : 1.0);
+	const FVector2D VisualDelta = ClampAndSnap(Delta, bSnap, EffectiveStep);
+	const FVector2D UnscaledDelta(VisualDelta.X / SafeScale.X, VisualDelta.Y / SafeScale.Y);
 
 	const double OldW = DragStartSize.X;
 	const double OldH = DragStartSize.Y;
@@ -1244,7 +1435,17 @@ FReply SUIForgeCanvasOverlay::OnMouseMove(const FGeometry& MyGeometry, const FPo
 	if (bLeft)   { NewSize.X = OldW - UnscaledDelta.X; }
 	if (bTop)    { NewSize.Y = OldH - UnscaledDelta.Y; }
 
-	NewSize = ClampAndSnap(NewSize, bSnap, EffectiveStep);
+	if (bSnap && EffectiveStep > 0.5f)
+	{
+		if (FMath::IsNearlyEqual(SafeScale.X, 1.0, 1e-3))
+		{
+			NewSize.X = FMath::GridSnap(NewSize.X, EffectiveStep);
+		}
+		if (FMath::IsNearlyEqual(SafeScale.Y, 1.0, 1e-3))
+		{
+			NewSize.Y = FMath::GridSnap(NewSize.Y, EffectiveStep);
+		}
+	}
 	NewSize.X = FMath::IsFinite(NewSize.X) ? FMath::Clamp(NewSize.X, 8.0, 4096.0) : OldW;
 	NewSize.Y = FMath::IsFinite(NewSize.Y) ? FMath::Clamp(NewSize.Y, 8.0, 4096.0) : OldH;
 	CurrentKnownSize = NewSize;
@@ -1257,19 +1458,22 @@ FReply SUIForgeCanvasOverlay::OnMouseMove(const FGeometry& MyGeometry, const FPo
 
 	if (DragStartHasCanvasSlot)
 	{
-		// Account for both slot alignment and default center render-transform pivot (0.5, 0.5) when RenderScale != 1.
-		const double PivotCompX = 0.5 * (SafeScale.X - 1.0) * DW;
-		const double PivotCompY = 0.5 * (SafeScale.Y - 1.0) * DH;
-		if (bLeft)   { NewOffset.X = DragStartOffset.X - (1.0 - Align.X) * DW - PivotCompX; }
-		if (bRight)  { NewOffset.X = DragStartOffset.X + Align.X * DW - PivotCompX; }
-		if (bTop)    { NewOffset.Y = DragStartOffset.Y - (1.0 - Align.Y) * DH - PivotCompY; }
-		if (bBottom) { NewOffset.Y = DragStartOffset.Y + Align.Y * DH - PivotCompY; }
+		// Exact opposite-edge pin math:
+		// Left visual edge  = pos + (Pivot - Align) * W - Pivot * Scale * W = pos + (Pivot*(1 - Scale) - Align) * W
+		// Right visual edge = Left visual edge + Scale * W = pos + (Pivot*(1 - Scale) + Scale - Align) * W
+		const FVector2D Pivot(
+			FMath::IsFinite(DragStartRenderPivot.X) ? FMath::Clamp(DragStartRenderPivot.X, 0.0, 1.0) : 0.5,
+			FMath::IsFinite(DragStartRenderPivot.Y) ? FMath::Clamp(DragStartRenderPivot.Y, 0.0, 1.0) : 0.5);
+		if (bRight)  { NewOffset.X = DragStartOffset.X + (Align.X + Pivot.X * (SafeScale.X - 1.0)) * DW; }
+		if (bLeft)   { NewOffset.X = DragStartOffset.X + (Align.X - Pivot.X - SafeScale.X * (1.0 - Pivot.X)) * DW; }
+		if (bBottom) { NewOffset.Y = DragStartOffset.Y + (Align.Y + Pivot.Y * (SafeScale.Y - 1.0)) * DH; }
+		if (bTop)    { NewOffset.Y = DragStartOffset.Y + (Align.Y - Pivot.Y - SafeScale.Y * (1.0 - Pivot.Y)) * DH; }
 	}
 	NewOffset.X = FMath::IsFinite(NewOffset.X) ? FMath::Clamp(NewOffset.X, -4000.0, 4000.0) : DragStartOffset.X;
 	NewOffset.Y = FMath::IsFinite(NewOffset.Y) ? FMath::Clamp(NewOffset.Y, -4000.0, 4000.0) : DragStartOffset.Y;
 
 	const bool bEmitOffset = DragStartHasCanvasSlot && (
-		(NewOffset != DragStartOffset)
+		!NewOffset.Equals(DragStartOffset, 1e-3)
 		|| bLeft || bTop
 		|| (bRight && (Align.X > KINDA_SMALL_NUMBER || !FMath::IsNearlyEqual(SafeScale.X, 1.0, 1e-3)))
 		|| (bBottom && (Align.Y > KINDA_SMALL_NUMBER || !FMath::IsNearlyEqual(SafeScale.Y, 1.0, 1e-3))));
@@ -1304,8 +1508,7 @@ FReply SUIForgeCanvasOverlay::OnKeyDown(const FGeometry& MyGeometry, const FKeyE
 	{
 		return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
 	}
-	const FName Sel = SelectedElementAttr.Get(NAME_None);
-	if (!bAllowInteractionAttr.Get(true) || Sel.IsNone())
+	if (!bAllowInteractionAttr.Get(true))
 	{
 		return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
 	}
@@ -1320,9 +1523,22 @@ FReply SUIForgeCanvasOverlay::OnKeyDown(const FGeometry& MyGeometry, const FKeyE
 		}
 	}
 
+	const FKey Key = InKeyEvent.GetKey();
+	if (Key == EKeys::H && ActiveDragMode == EDragMode::None
+		&& !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown() && !InKeyEvent.IsCommandDown())
+	{
+		OnToggleSelectionChrome.ExecuteIfBound();
+		return FReply::Handled();
+	}
+
+	const FName Sel = SelectedElementAttr.Get(NAME_None);
+	if (Sel.IsNone())
+	{
+		return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
+	}
+
 	const float Step = InKeyEvent.IsShiftDown() ? ((SnapStepPx > 1.0f) ? 1.0f : 8.0f) : SnapStepPx;
 	FVector2D Delta = FVector2D::ZeroVector;
-	const FKey Key = InKeyEvent.GetKey();
 	if (Key == EKeys::F2)
 	{
 		OnRenameElement.ExecuteIfBound(Sel);
@@ -1379,9 +1595,9 @@ FCursorReply SUIForgeCanvasOverlay::OnCursorQuery(const FGeometry& MyGeometry, c
 	const bool bCtrlDown = CursorEvent.IsControlDown();
 	const bool bAltDown = CursorEvent.IsAltDown();
 
-	// Resize handles win over guide cursors.
+	// Resize handles win over guide cursors (skip when selection chrome is hidden).
 	const FUIForgeCanvasElementRect* SelRect = FindRect(Sel);
-	if (SelRect && !bCtrlDown && !bAltDown)
+	if (SelRect && bShowSelectionChromeAttr.Get(true) && !bCtrlDown && !bAltDown)
 	{
 		const EDragMode HandleMode = (ActiveDragMode != EDragMode::None) ? ActiveDragMode : HitTestHandles(LocalPos, *SelRect);
 		if (HandleMode != EDragMode::None && HandleMode != EDragMode::Move)

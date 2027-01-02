@@ -212,12 +212,13 @@ struct FUIForgeGenrePackInfo
 };
 
 /**
- * Discovered UI Project folder metadata under /Game/UI/<Name>.
+ * Discovered UI Project folder metadata under /Game/UI/<Name> or the built-in read-only Sample Project.
  */
 struct FUIForgeProjectInfo
 {
 	FString Name;
 	FString RootPath;
+	bool bIsBuiltInSample = false;
 	TArray<FString> ScreenWBPs;
 	TArray<FString> DefaultThemes;
 	TArray<FString> VariantNames;
@@ -290,6 +291,9 @@ struct FUIForgePresetCatalog
 	static bool StringToMotionChannel(const FString& InStr, EUIForgeMotionChannel& OutChannel);
 
 	// UI Project Folder & Theme Variant Pack Helpers
+	static const FString& GetBuiltInSampleProjectRoot();
+	static void GetBuiltInSampleHierarchy(TArray<struct FUIForgeScreenHierarchyEntry>& OutEntries);
+	static bool CloneBuiltInSampleProjectToGame(const FString& DestProjectName, FString& OutRootPath, FString& OutError);
 	static void ListUIProjects(TArray<FUIForgeProjectInfo>& OutProjects);
 	static bool CreateUIProject(const FString& ProjectName, FString& OutRootPath, FString& OutError);
 	static void ListProjectThemes(const FString& ProjectRootPath, const FString& VariantName, TArray<FString>& OutThemePaths);

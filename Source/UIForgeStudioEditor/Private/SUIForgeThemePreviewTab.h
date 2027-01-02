@@ -329,6 +329,8 @@ private:
 	bool IsShowcaseActive() const;
 	bool TryGetTemplatePresetForMode(EUIForgeStudioMode Mode, EUIForgeLayoutTemplate& OutPreset) const;
 	FString GetTemplateAssetSuffix(EUIForgeStudioMode Mode) const;
+	FString GetTemplateThemePath(EUIForgeStudioMode Mode, const FString& VariantSuffix) const;
+	void ApplyTemplateVariant(EUIForgeStudioMode Mode, const FString& VariantSuffix);
 	FString GetScreenDisplayLabel(EUIForgeStudioMode Mode) const;
 	UClass* ResolveTargetWidgetClass() const;
 	FText GetInspectorHeaderText() const;
@@ -497,6 +499,9 @@ private:
 	bool bMusicPreviewPlaying = false;
 	FString ActivePreviewMusicPath;
 
+	// Active built-in template theme variant ("Flame" / "" = default, "Frost", "Void")
+	FString ActiveTemplateVariantName;
+
 	// Track extra canvas-registered elements so we never overwrite explicit bindings repeatedly
 	TSet<FName> ExtraRegisteredElements;
 
@@ -533,6 +538,9 @@ private:
 	bool bShowRuleOfThirds = false;
 	bool bShowThumbZones = false;
 	bool bUseFine4px8pxGrid = false;
+	bool bShowNineSliceGuides = true;
+	bool bShowSelectionChrome = true;
+	bool bLinkNineSliceMargins = false;
 	bool bPseudoLocEnabled = false;
 	EUIForgeColorblindMode ActiveColorblindMode = EUIForgeColorblindMode::Normal;
 	FVector2D ActiveCanvasDims = FVector2D(1600.0f, 900.0f);

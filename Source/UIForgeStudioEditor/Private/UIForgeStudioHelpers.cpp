@@ -44,6 +44,7 @@
 #include "UIForgeEditorSettings.h"
 #include "UIForgeThemeDataAsset.h"
 #include "UIForgeWidgetTreeHelper.h"
+#include "UObject/SavePackage.h"
 #include "WidgetBlueprint.h"
 
 namespace UIForgeHelpersPrivate
@@ -3562,6 +3563,189 @@ bool FUIForgePresetCatalog::ApplyCustomOverlayPresetToStyle(FUIForgeElementStyle
 	return UIForgeHelpersPrivate::AddOrReplaceLayerByName(Style, Layer);
 }
 
+const FString& FUIForgePresetCatalog::GetBuiltInSampleProjectRoot()
+{
+	static const FString SampleRoot(UUIForgeEditorSettings::BuiltInSampleProjectRoot);
+	return SampleRoot;
+}
+
+void FUIForgePresetCatalog::GetBuiltInSampleHierarchy(TArray<FUIForgeScreenHierarchyEntry>& OutEntries)
+{
+	OutEntries.Reset();
+	const FString& Root = GetBuiltInSampleProjectRoot();
+
+	auto AddLink = [&OutEntries, &Root](const TCHAR* ParentName, const TCHAR* ChildName, const TCHAR* Label)
+	{
+		FUIForgeScreenHierarchyEntry Entry;
+		Entry.ProjectRootPath = Root;
+		Entry.ParentWBPPath = FString::Printf(TEXT("%s/%s.%s"), *Root, ParentName, ParentName);
+		Entry.ChildWBPPath = FString::Printf(TEXT("%s/%s.%s"), *Root, ChildName, ChildName);
+		Entry.LinkLabel = Label;
+		OutEntries.Add(Entry);
+	};
+
+	AddLink(TEXT("WBP_DF_MainMenu"), TEXT("WBP_DF_SettingsModal"), TEXT("MODAL"));
+	AddLink(TEXT("WBP_DF_ActionRPG_HUD"), TEXT("WBP_DF_InventoryLoadout"), TEXT("POPUP"));
+	AddLink(TEXT("WBP_DF_ActionRPG_HUD"), TEXT("WBP_DF_VictoryLootModal"), TEXT("MODAL"));
+	AddLink(TEXT("WBP_DF_SkillTree"), TEXT("WBP_DF_SkillTooltip"), TEXT("POPUP"));
+}
+
+bool FUIForgePresetCatalog::CloneBuiltInSampleProjectToGame(const FString& DestProjectName, FString& OutRootPath, FString& OutError)
+{
+	OutRootPath.Reset();
+	OutError.Reset();
+
+	const FString BaseSafeName = SanitizeSafePackageName(DestProjectName, TEXT("DarkFantasyDemo"));
+	if (BaseSafeName.IsEmpty() || IsWindowsReservedName(BaseSafeName))
+	{
+		OutError = TEXT("Invalid destination project name.");
+		return false;
+	}
+
+	// Ensure we never overwrite an existing user project.
+	FString ChosenName;
+	const FString DiskUIRoot = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("UI"));
+	bool bFoundFreeName = false;
+	for (int32 Attempt = 1; Attempt <= 20; ++Attempt)
+	{
+		const FString CandidateName = (Attempt == 1) ? BaseSafeName : FString::Printf(TEXT("%s_%d"), *BaseSafeName, Attempt);
+		const FString CandidateDisk = FPaths::Combine(DiskUIRoot, CandidateName);
+		if (!IFileManager::Get().DirectoryExists(*CandidateDisk))
+		{
+			ChosenName = CandidateName;
+			bFoundFreeName = true;
+			break;
+		}
+	}
+	if (!bFoundFreeName)
+	{
+		OutError = FString::Printf(TEXT("Could not allocate a free folder name under /Game/UI/%s*."), *BaseSafeName);
+		return false;
+	}
+
+	OutRootPath = FString::Printf(TEXT("/Game/UI/%s"), *ChosenName);
+	if (!UUIForgeEditorSettings::IsValidProjectFolderPath(OutRootPath))
+	{
+		OutError = FString::Printf(TEXT("Rejected unsafe target project path: %s"), *OutRootPath);
+		return false;
+	}
+
+	const FString& SampleRoot = GetBuiltInSampleProjectRoot();
+	IAssetRegistry& AssetRegistry = FAssetRegistryModule::GetRegistry();
+	FARFilter SampleFilter;
+	SampleFilter.PackagePaths.Add(*SampleRoot);
+	SampleFilter.bRecursivePaths = true;
+	TArray<FAssetData> SampleAssets;
+	AssetRegistry.GetAssets(SampleFilter, SampleAssets);
+
+	if (SampleAssets.Num() == 0)
+	{
+		OutError = TEXT("Built-in sample project assets were not found under /UIForgeStudio/Demo/DarkFantasyShowcase.");
+		return false;
+	}
+
+	IAssetTools& AssetTools = FAssetToolsModule::GetModule().Get();
+	int32 CopiedCount = 0;
+	const FString Prefix = SampleRoot + TEXT("/");
+
+	auto SaveDuplicatedPackage = [](UObject* Obj) -> bool
+	{
+		if (!IsValid(Obj)) { return false; }
+		UPackage* Pkg = Obj->GetOutermost();
+		if (!IsValid(Pkg) || Pkg == GetTransientPackage()) { return false; }
+		const FString Filename = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
+		FSavePackageArgs SaveArgs;
+		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		SaveArgs.SaveFlags = SAVE_NoError;
+		return UPackage::SavePackage(Pkg, Obj, *Filename, SaveArgs);
+	};
+
+	TArray<UObject*> DuplicatedObjects;
+	for (const FAssetData& Data : SampleAssets)
+	{
+		const FTopLevelAssetPath ClassPath = Data.AssetClassPath;
+		if (ClassPath != UWidgetBlueprint::StaticClass()->GetClassPathName()
+			&& ClassPath != UUIForgeThemeDataAsset::StaticClass()->GetClassPathName())
+		{
+			continue;
+		}
+		const FString SrcPkg = Data.PackageName.ToString();
+		if (!SrcPkg.StartsWith(Prefix, ESearchCase::IgnoreCase))
+		{
+			continue;
+		}
+		const FString RelPkg = SrcPkg.Mid(Prefix.Len());
+		const FString AssetName = Data.AssetName.ToString();
+		const FString RelFolder = FPackageName::GetLongPackagePath(RelPkg);
+		const FString DestFolder = RelFolder.IsEmpty() ? OutRootPath : (OutRootPath / RelFolder);
+		const FString DestPkg = DestFolder / AssetName;
+
+		if (FPackageName::DoesPackageExist(DestPkg))
+		{
+			continue;
+		}
+		UObject* SrcObj = LoadObject<UObject>(nullptr, *Data.GetObjectPathString());
+		if (!IsValid(SrcObj))
+		{
+			continue;
+		}
+		if (UObject* Dup = AssetTools.DuplicateAsset(AssetName, DestFolder, SrcObj))
+		{
+			Dup->MarkPackageDirty();
+			DuplicatedObjects.Add(Dup);
+			++CopiedCount;
+		}
+	}
+
+	if (CopiedCount == 0)
+	{
+		OutError = TEXT("Failed to duplicate any assets from the built-in sample project.");
+		return false;
+	}
+
+	int32 SaveFailures = 0;
+	for (UObject* Dup : DuplicatedObjects)
+	{
+		if (!SaveDuplicatedPackage(Dup))
+		{
+			++SaveFailures;
+		}
+	}
+	if (SaveFailures > 0)
+	{
+		OutError = FString::Printf(TEXT("Cloned %d assets into %s, but %d failed to save."), CopiedCount, *OutRootPath, SaveFailures);
+		return false;
+	}
+
+	// Register cloned hierarchy links into per-user settings (deduped).
+	if (UUIForgeEditorSettings* Settings = GetMutableDefault<UUIForgeEditorSettings>())
+	{
+		TArray<FUIForgeScreenHierarchyEntry> SampleLinks;
+		GetBuiltInSampleHierarchy(SampleLinks);
+		for (const FUIForgeScreenHierarchyEntry& Link : SampleLinks)
+		{
+			FUIForgeScreenHierarchyEntry Cloned = Link;
+			Cloned.ProjectRootPath = OutRootPath;
+			Cloned.ParentWBPPath = Link.ParentWBPPath.Replace(*SampleRoot, *OutRootPath, ESearchCase::IgnoreCase);
+			Cloned.ChildWBPPath = Link.ChildWBPPath.Replace(*SampleRoot, *OutRootPath, ESearchCase::IgnoreCase);
+			const bool bExists = Settings->ScreenHierarchy.ContainsByPredicate([&Cloned](const FUIForgeScreenHierarchyEntry& E)
+			{
+				return E.ProjectRootPath.Equals(Cloned.ProjectRootPath, ESearchCase::IgnoreCase)
+					&& E.ChildWBPPath.Equals(Cloned.ChildWBPPath, ESearchCase::IgnoreCase);
+			});
+			if (!bExists)
+			{
+				Settings->ScreenHierarchy.Add(Cloned);
+			}
+		}
+		Settings->ActiveUIProjectPath = OutRootPath;
+		Settings->SaveConfig();
+	}
+
+	return true;
+}
+
 void FUIForgePresetCatalog::ListUIProjects(TArray<FUIForgeProjectInfo>& OutProjects)
 {
 	OutProjects.Reset();
@@ -3667,6 +3851,69 @@ void FUIForgePresetCatalog::ListUIProjects(TArray<FUIForgeProjectInfo>& OutProje
 		P.DefaultThemes.Sort();
 		P.VariantNames.Sort();
 	}
+
+	// Append built-in read-only Sample Project (zero sync loading) so fresh installs show full hierarchy immediately.
+	const FString& SampleRoot = GetBuiltInSampleProjectRoot();
+	FARFilter SampleFilter;
+	SampleFilter.PackagePaths.Add(*SampleRoot);
+	SampleFilter.bRecursivePaths = true;
+	TArray<FAssetData> SampleAssets;
+	AssetRegistry.GetAssets(SampleFilter, SampleAssets);
+
+	if (SampleAssets.Num() > 0)
+	{
+		FUIForgeProjectInfo SampleInfo;
+		SampleInfo.Name = TEXT("DarkFantasyShowcase (Demo)");
+		SampleInfo.RootPath = SampleRoot;
+		SampleInfo.bIsBuiltInSample = true;
+
+		const FString SamplePrefix = SampleRoot + TEXT("/");
+		for (const FAssetData& Data : SampleAssets)
+		{
+			const FString PkgName = Data.PackageName.ToString();
+			if (!PkgName.StartsWith(SamplePrefix, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+			const FString Remainder = PkgName.Mid(SamplePrefix.Len());
+			TArray<FString> Segments;
+			Remainder.ParseIntoArray(Segments, TEXT("/"), true);
+			if (Segments.Num() == 0)
+			{
+				continue;
+			}
+
+			const FString ObjPath = Data.GetObjectPathString();
+			const FTopLevelAssetPath ClassPath = Data.AssetClassPath;
+			if (ClassPath == UWidgetBlueprint::StaticClass()->GetClassPathName())
+			{
+				SampleInfo.ScreenWBPs.AddUnique(ObjPath);
+			}
+			else if (ClassPath == UUIForgeThemeDataAsset::StaticClass()->GetClassPathName())
+			{
+				if (Segments.Num() >= 3 && Segments[0].Equals(TEXT("Variants"), ESearchCase::IgnoreCase))
+				{
+					SampleInfo.VariantNames.AddUnique(Segments[1]);
+				}
+				else if (Segments.Num() == 1 && Data.AssetName.ToString().StartsWith(TEXT("DA_UIF_Theme_")))
+				{
+					SampleInfo.DefaultThemes.AddUnique(ObjPath);
+				}
+				else if (Segments.Num() >= 2 && Segments[0].Equals(TEXT("Themes"), ESearchCase::IgnoreCase))
+				{
+					SampleInfo.DefaultThemes.AddUnique(ObjPath);
+				}
+			}
+		}
+
+		if (SampleInfo.ScreenWBPs.Num() > 0)
+		{
+			SampleInfo.ScreenWBPs.Sort();
+			SampleInfo.DefaultThemes.Sort();
+			SampleInfo.VariantNames.Sort();
+			OutProjects.Add(MoveTemp(SampleInfo));
+		}
+	}
 }
 
 bool FUIForgePresetCatalog::CreateUIProject(const FString& ProjectName, FString& OutRootPath, FString& OutError)
@@ -3704,7 +3951,7 @@ void FUIForgePresetCatalog::ListProjectThemes(const FString& ProjectRootPath, co
 {
 	OutThemePaths.Reset();
 	const FString NormRoot = UIForgeHelpersPrivate::NormalizeFolderNoTrailingSlash(ProjectRootPath);
-	if (!UUIForgeEditorSettings::IsValidProjectFolderPath(NormRoot))
+	if (!UUIForgeEditorSettings::IsValidPreviewProjectRoot(NormRoot))
 	{
 		return;
 	}

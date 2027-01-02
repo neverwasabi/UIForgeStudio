@@ -116,6 +116,12 @@ public:
 	// Helpers: Pixel 9-slice, Unified Procedural FX, Pseudo-Loc & Colorblind Preview
 	static void ApplyNineSlicePixels(FSlateBrush& Brush, UTexture2D* Texture, float LeftPx, float TopPx, float RightPx, float BottomPx);
 
+	static FMargin ComputeEffectiveNineSliceBorderPx(
+		const UTexture2D* SpriteTex,
+		const FVector2D& TargetWidgetSize,
+		const FUIForgeElementStyle& Style,
+		const FMargin& Default9SliceMargin);
+
 	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|FX")
 	static void ApplyProceduralFX(UMaterialInstanceDynamic* MID, const FUIFProceduralFXParams& FX);
 

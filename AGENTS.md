@@ -18,14 +18,14 @@ UI Forge Studio is a standalone **Unreal Engine 5.5-5.9 (Windows / Win64 only)**
 - **Runtime (`UIForgeStudio`) is 100% decoupled from Editor (`UIForgeStudioEditor`)**.
 
 ### Shipped Plugin Content (Verified Disk Counts)
-**275 total files under `Content/`** (`274` `.uasset` + `1` `.umap` `L_UIF_Showcase.umap`):
+**311 total files under `Content/`** (`310` `.uasset` + `1` `.umap` `L_UIF_Showcase.umap`):
 
 | Folder | Files | Breakdown |
 | --- | --- | --- |
 | `Content/Audio/` | **9** | `9` CC0 `USoundWave` `.uasset`s — `MUS_UIF_Sanctuary_Loop` + `8` one-shot UI SFX (`Hover`, `Click`, `Confirm`, `Toggle`, `Slider_Notch`, `Locked`, `Tooltip_Open`, `Box_Open`) |
-| `Content/Demo/` | **13** | `12` `.uasset` + `1` `.umap` (`L_UIF_Showcase.umap`) — `WBP_UIF_Showcase` + `11` starter themes (incl. `DarkFantasy_{Flame,Frost,Void}`) |
+| `Content/Demo/` | **41** | `40` `.uasset` + `1` `.umap` (`L_UIF_Showcase.umap`) — `WBP_UIF_Showcase`, `11` starter themes (incl. `DarkFantasy_{Flame,Frost,Void}`), and the built-in 28-asset read-only `DarkFantasyShowcase` Sample Project (`7` screens, `7` default themes, `Variants/{WinterFrost,VoidArcane}`) |
 | `Content/Materials/` | **98** | `72` direct (incl. `M_UIF_TextGradient_Gold`) + `15` `Functions/` + `11` `Overlays/` |
-| `Content/Templates/` | **8** | `4` `WBP_UIF_Template_*` + `4` `DA_UIF_Template_*` |
+| `Content/Templates/` | **16** | `4` DarkFantasyKit pure-`UUserWidget` `WBP_UIF_Template_*` + `12` themes (`Flame` default, `_Frost`, `_Void`) |
 | `Content/Textures/` | **147** | `Badges`: `2`, `Buttons`: `51`, `Cards`: `14`, `DarkFantasyKit`: `37`, `SlotsAndBars`: `7`, `TalentTooltip`: `24`, `TopMenuTabs`: `12` |
 
 ---
@@ -68,7 +68,7 @@ curl http://127.0.0.1:19880/uiforge/v1/ping
 | 6 | `GET` | `/uiforge/v1/pending_batch` | Inspect the currently staged dry-run batch (`batch_id`, `theme_path`, `transaction_name`, `ops`, `diff`). |
 | 7 | `POST` | `/uiforge/v1/inspect_theme` | Return global theme settings, screen groups, and full per-element styles. |
 | 8 | `POST` | `/uiforge/v1/scan_widget` | Discover visual UMG widgets in a `WBP_*` and optionally seed them into a theme (respects `allow_plugin_content`). |
-| 9 | `POST` | `/uiforge/v1/set_element_style` | Update one element style (`nine_slice_px`, `material_fx`, `HueShift`/`Saturation`/`Brightness`, `TextJustification`, `bLocked`, 8 sprites, 4 materials, `audio`, `accessibility`, `bOverrideAutoWrapText`, `bAutoWrapText`, `bAutoShrinkText`, `FontObject`, `TypefaceName`, `FontMaterial`, `bOverrideTextShadow`, `ShadowOffset`, `ShadowColor`, `FXLayers`). Supports `dry_run` and `allow_plugin_content`. |
+| 9 | `POST` | `/uiforge/v1/set_element_style` | Update one element style (`bClickThrough`, `FollowButtonElement`, `nine_slice_px`, `material_fx`, `HueShift`/`Saturation`/`Brightness`, `TextJustification`, `bLocked`, 8 sprites, 4 materials, `audio`, `accessibility`, `bOverrideAutoWrapText`, `bAutoWrapText`, `bAutoShrinkText`, `FontObject`, `TypefaceName`, `FontMaterial`, `bOverrideTextShadow`, `ShadowOffset`, `ShadowColor`, `FXLayers`). Supports `dry_run` and `allow_plugin_content`. |
 | 10 | `POST` | `/uiforge/v1/add_fx_layer` | Add or update a named stackable FX or adaptive overlay layer on an element (max `16`; supports negative inward `OverlayPadding` in `-256..512` px and `OverlayCornerRadius` in `0.0..0.5`). Supports `dry_run` and `allow_plugin_content`. |
 | 11 | `POST` | `/uiforge/v1/remove_fx_layer` | Remove a named FX layer from an element. Supports `dry_run` and `allow_plugin_content`. |
 | 12 | `POST` | `/uiforge/v1/clear_fx_layers` | Remove all FX layers from an element. Supports `dry_run` and `allow_plugin_content`. |
@@ -157,7 +157,8 @@ Includes `allow_plugin_content`, `dry_run`, `nine_slice_px`, `material_fx`, `Hue
       "left_px": 16,
       "top_px": 16,
       "right_px": 16,
-      "bottom_px": 16
+      "bottom_px": 16,
+      "border_scale": 1.0
     },
     "material_fx": {
       "enabled": true,
@@ -198,7 +199,7 @@ Includes `allow_plugin_content`, `dry_run`, `nine_slice_px`, `material_fx`, `Hue
 - `ShadowOffset`: `{x, y}` in **`-32.0 .. +32.0` px** (default `{0, 3}`).
 - `ShadowColor`: `{r, g, b, a}` `FLinearColor` (default `{0.02, 0.03, 0.06, 0.92}`).
 - `bLocked`: `bool` (pushes `Locked` / `LockAlpha = 1.0` when true).
-- `nine_slice_px`: pixel insets (`left_px`, `top_px`, `right_px`, `bottom_px`, clamped `>= 0`) safely normalized to `0..0.49` UV margins against texture dimensions.
+- `nine_slice_px`: pixel insets (`left_px`, `top_px`, `right_px`, `bottom_px`, clamped `>= 0`) safely normalized to `0..0.49` UV margins against texture dimensions, plus optional `border_scale` (`0.05..2.0`, also accepted top-level as `NineSliceBorderScale` / `nine_slice_border_scale`) scaling rendered corner/border thickness cleanly on compact widgets.
 - `OverlayPadding` (inside `FXLayers`): **`-256.0 .. +512.0` px** (**negative shrinks inward** to hug transparent PNG borders; positive expands outward; live overlay box clamped to **`>= 4px`**).
 - `OverlayCornerRadius` (inside `FXLayers`): **`0.00 .. 0.50`** aspect-corrected rounded/pill cutout SDF (`0.0` = sharp rectangle bypass, `0.5` = pill/circle).
 

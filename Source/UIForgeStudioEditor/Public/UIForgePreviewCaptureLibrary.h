@@ -119,10 +119,10 @@ public:
 
 	/**
 	 * Resets a mutable /Game/ WidgetBlueprint's WidgetTree to a fresh UCanvasPanel named RootCanvas.
-	 * Rejects /UIForgeStudio/ plugin assets.
+	 * Rejects /UIForgeStudio/ plugin assets unless bAllowPluginContent is explicitly true (editor authoring only).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "UI Forge Studio|Editor")
-	static bool ResetWidgetBlueprintCanvas(UWidgetBlueprint* WidgetBP);
+	static bool ResetWidgetBlueprintCanvas(UWidgetBlueprint* WidgetBP, bool bAllowPluginContent = false);
 
 	/**
 	 * Adds a single widget (image, border/panel, button, text, bar/progressbar, slider, checkbox, textinput/editabletextbox)
@@ -141,5 +141,6 @@ public:
 		int32 FontSize = 18,
 		float NumericValue = 0.0f,
 		bool bFlag = false,
-		float CornerRadius = 0.0f);
+		float CornerRadius = 0.0f,
+		bool bAllowPluginContent = false);
 };

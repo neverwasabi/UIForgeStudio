@@ -39,6 +39,10 @@ struct FUIForgeCanvasElementRect
 	FVector2D Size = FVector2D::ZeroVector;
 	FVector2D Alignment = FVector2D::ZeroVector;
 	FVector2D RenderScale = FVector2D(1.0f, 1.0f);
+	FVector2D RenderPivot = FVector2D(0.5, 0.5);
+	FVector2D UnscaledLocalSize = FVector2D::ZeroVector;
+	bool bHasActive9Slice = false;
+	FMargin NineSliceRenderedPx = FMargin(0.0f);
 	int32 ZOrder = 0;
 	int32 HierarchyDepth = 0;
 	/** Root-to-leaf ancestor CanvasPanelSlot/Overlay draw order path so nested children always beat their parent containers. */
@@ -86,6 +90,8 @@ public:
 		, _SelectedElement(NAME_None)
 		, _bAllowInteraction(true)
 		, _bPassThroughMode(false)
+		, _bShowNineSliceGuides(true)
+		, _bShowSelectionChrome(true)
 	{}
 		SLATE_DEFAULT_SLOT(FArguments, Content)
 		SLATE_ATTRIBUTE(bool, bShowGrid)
@@ -100,6 +106,9 @@ public:
 		SLATE_ATTRIBUTE(FName, SelectedElement)
 		SLATE_ATTRIBUTE(bool, bAllowInteraction)
 		SLATE_ATTRIBUTE(bool, bPassThroughMode)
+		SLATE_ATTRIBUTE(bool, bShowNineSliceGuides)
+		SLATE_ATTRIBUTE(bool, bShowSelectionChrome)
+		SLATE_EVENT(FSimpleDelegate, OnToggleSelectionChrome)
 		SLATE_EVENT(FOnUIForgeCanvasSelectElement, OnSelectElement)
 		SLATE_EVENT(FOnUIForgeCanvasOffsetChanged, OnOffsetChanged)
 		SLATE_EVENT(FOnUIForgeCanvasSizeChanged, OnSizeChanged)
@@ -188,6 +197,8 @@ private:
 	TAttribute<FName> SelectedElementAttr;
 	TAttribute<bool> bAllowInteractionAttr;
 	TAttribute<bool> bPassThroughModeAttr;
+	TAttribute<bool> bShowNineSliceGuidesAttr;
+	TAttribute<bool> bShowSelectionChromeAttr;
 
 	TSharedPtr<SBox> CanvasSizeBox;
 	FVector2D CanvasDimensions = FVector2D(CanvasWidth, CanvasHeight);
@@ -208,6 +219,7 @@ private:
 	FOnUIForgeCanvasContextMenu OnElementContextMenu;
 	FOnUIForgeCanvasGuidesChanged OnGuidesChanged;
 	FOnUIForgeCanvasQueryDragMetrics OnQueryDragMetrics;
+	FSimpleDelegate OnToggleSelectionChrome;
 
 	TArray<FUIForgeCanvasElementRect> ElementRects;
 
@@ -220,6 +232,7 @@ private:
 	FVector2D DragStartRectSize = FVector2D::ZeroVector;
 	FVector2D DragStartAlignment = FVector2D::ZeroVector;
 	FVector2D DragStartRenderScale = FVector2D(1.0f, 1.0f);
+	FVector2D DragStartRenderPivot = FVector2D(0.5, 0.5);
 	bool DragStartHasCanvasSlot = false;
 	bool bDragMoved = false;
 	FVector2D DragThresholdOrigin = FVector2D::ZeroVector;

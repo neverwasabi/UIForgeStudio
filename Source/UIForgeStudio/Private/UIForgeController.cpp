@@ -51,6 +51,46 @@ namespace UIForgeControllerPrivate
 		return IsValid(PerElement) ? PerElement : ThemeDefault;
 	}
 
+	inline float SanitizeMarginPx(float V)
+	{
+		return (FMath::IsFinite(V) && V > 0.0f) ? V : 0.0f;
+	}
+
+	inline float ComputeNineSlicePixelScale(
+		const FUIForgeElementStyle& Style,
+		const FVector2D& TargetSz)
+	{
+		constexpr float MaxDefaultFraction = 0.60f;
+		constexpr float MaxOverlapFraction = 0.92f;
+		const float SafeBorderScale = FMath::IsFinite(Style.NineSliceBorderScale)
+			? FMath::Clamp(Style.NineSliceBorderScale, 0.05f, 2.0f)
+			: 1.0f;
+		const float SumX = SanitizeMarginPx(Style.SliceMarginPx.Left) + SanitizeMarginPx(Style.SliceMarginPx.Right);
+		const float SumY = SanitizeMarginPx(Style.SliceMarginPx.Top) + SanitizeMarginPx(Style.SliceMarginPx.Bottom);
+
+		float FitScale = 1.0f;
+		if (SumX > KINDA_SMALL_NUMBER && TargetSz.X > KINDA_SMALL_NUMBER && SumX > TargetSz.X * MaxDefaultFraction)
+		{
+			FitScale = FMath::Min(FitScale, static_cast<float>((TargetSz.X * MaxDefaultFraction) / SumX));
+		}
+		if (SumY > KINDA_SMALL_NUMBER && TargetSz.Y > KINDA_SMALL_NUMBER && SumY > TargetSz.Y * MaxDefaultFraction)
+		{
+			FitScale = FMath::Min(FitScale, static_cast<float>((TargetSz.Y * MaxDefaultFraction) / SumY));
+		}
+		float Scaled = FMath::Clamp(FitScale, 0.001f, 1.0f) * SafeBorderScale;
+
+		// Unconditionally enforce <= 92% border coverage so opposite corner caps never overlap on tiny widgets.
+		if (SumX > KINDA_SMALL_NUMBER && TargetSz.X > KINDA_SMALL_NUMBER && SumX * Scaled > TargetSz.X * MaxOverlapFraction)
+		{
+			Scaled = FMath::Min(Scaled, static_cast<float>((TargetSz.X * MaxOverlapFraction) / SumX));
+		}
+		if (SumY > KINDA_SMALL_NUMBER && TargetSz.Y > KINDA_SMALL_NUMBER && SumY * Scaled > TargetSz.Y * MaxOverlapFraction)
+		{
+			Scaled = FMath::Min(Scaled, static_cast<float>((TargetSz.Y * MaxOverlapFraction) / SumY));
+		}
+		return FMath::Clamp(Scaled, 0.001f, 2.0f);
+	}
+
 	inline void ComputeSliderTravelBounds(
 		const FUIForgeElementStyle& Style,
 		float SlotWidth,
@@ -64,20 +104,8 @@ namespace UIForgeControllerPrivate
 		float AutoCap = FMath::Clamp(TrackHeight * 0.65f, 4.0f, 18.0f);
 		if (Style.bUse9Slice && Style.bUsePixelSliceMargin && IsValid(Style.IdleSprite))
 		{
-			constexpr float MaxBorderFraction = 0.60f;
-			const float SumX = FMath::Max(0.0f, Style.SliceMarginPx.Left) + FMath::Max(0.0f, Style.SliceMarginPx.Right);
-			const float SumY = FMath::Max(0.0f, Style.SliceMarginPx.Top) + FMath::Max(0.0f, Style.SliceMarginPx.Bottom);
-			float FitScale = 1.0f;
-			if (SumX > KINDA_SMALL_NUMBER && SumX > SafeW * MaxBorderFraction)
-			{
-				FitScale = FMath::Min(FitScale, (SafeW * MaxBorderFraction) / SumX);
-			}
-			if (SumY > KINDA_SMALL_NUMBER && SumY > TrackHeight * MaxBorderFraction)
-			{
-				FitScale = FMath::Min(FitScale, (TrackHeight * MaxBorderFraction) / SumY);
-			}
-			FitScale = FMath::Clamp(FitScale, 0.05f, 1.0f);
-			AutoCap = FMath::Clamp(Style.SliceMarginPx.Left * FitScale * 0.55f, 4.0f, SafeW * 0.25f);
+			const float Scaled = ComputeNineSlicePixelScale(Style, FVector2D(SafeW, TrackHeight));
+			AutoCap = FMath::Clamp(SanitizeMarginPx(Style.SliceMarginPx.Left) * Scaled * 0.55f, 4.0f, SafeW * 0.25f);
 		}
 		const float AutoStop = FMath::Max(SafeThumbW * 0.5f, AutoCap);
 		OutStart = (Style.SliderTravelStart >= 0.0f && FMath::IsFinite(Style.SliderTravelStart))
@@ -389,26 +417,12 @@ namespace UIForgeControllerPrivate
 		}
 		if (Style.bUsePixelSliceMargin)
 		{
-			// Preserve exact pixel border thickness when it fits; reserve >=40% clean flat interior so high-res
-			// corner caps (e.g. 1024px riveted inputs or tapered pills) never squeeze/overlap on compact heights.
-			constexpr float MaxBorderFraction = 0.60f;
-			const float SumX = FMath::Max(0.0f, Style.SliceMarginPx.Left) + FMath::Max(0.0f, Style.SliceMarginPx.Right);
-			const float SumY = FMath::Max(0.0f, Style.SliceMarginPx.Top) + FMath::Max(0.0f, Style.SliceMarginPx.Bottom);
-			float FitScale = 1.0f;
-			if (SumX > KINDA_SMALL_NUMBER && SumX > TargetSz.X * MaxBorderFraction)
-			{
-				FitScale = FMath::Min(FitScale, (TargetSz.X * MaxBorderFraction) / SumX);
-			}
-			if (SumY > KINDA_SMALL_NUMBER && SumY > TargetSz.Y * MaxBorderFraction)
-			{
-				FitScale = FMath::Min(FitScale, (TargetSz.Y * MaxBorderFraction) / SumY);
-			}
-			FitScale = FMath::Clamp(FitScale, 0.05f, 1.0f);
-			return TrueSz * FitScale;
+			return TrueSz * ComputeNineSlicePixelScale(Style, TargetSz);
 		}
 		// Normalized UV 9-slice: uniformly scale ImageSize so Slate Box corner caps never stretch on compact widgets.
+		const float SafeBorderScale = FMath::IsFinite(Style.NineSliceBorderScale) ? FMath::Clamp(Style.NineSliceBorderScale, 0.05f, 2.0f) : 1.0f;
 		const float UniformScale = FMath::Clamp(FMath::Min(TargetSz.X / FMath::Max(1.0f, TrueSz.X), TargetSz.Y / FMath::Max(1.0f, TrueSz.Y)), 0.05f, 1.0f);
-		return TrueSz * UniformScale;
+		return TrueSz * FMath::Clamp(UniformScale * SafeBorderScale, 0.05f, 2.0f);
 	}
 
 	FSlateBrush BuildInputSpriteBrush(
@@ -1816,6 +1830,19 @@ void UUIForgeController::Tick(float DeltaTime)
 	const float ClampedDelta = FMath::Clamp(SafeDelta, 0.0f, 0.05f);
 	const bool bJuiceEnabled = ActiveTheme->bEnableHoverPressJuice;
 
+	struct FPass1Transform
+	{
+		FVector2D BaseScale = FVector2D(1.0f, 1.0f);
+		FVector2D DesiredScale = FVector2D(1.0f, 1.0f);
+		FVector2D BaseTrans = FVector2D::ZeroVector;
+		FVector2D DesiredTrans = FVector2D::ZeroVector;
+		bool bHasMotionTranslate = false;
+		TArray<FName> DecalFXLayerKeys;
+		TArray<FVector2D> DecalFXLocalTrans;
+	};
+	TMap<FName, FPass1Transform> Pass1Transforms;
+	Pass1Transforms.Reserve(RegisteredElements.Num());
+
 	for (TPair<FName, FUIForgeRegisteredWidget>& Pair : RegisteredElements)
 	{
 		FUIForgeRegisteredWidget& Entry = Pair.Value;
@@ -2431,11 +2458,6 @@ void UUIForgeController::Tick(float DeltaTime)
 		const FVector2D DesiredScale(
 			FMath::IsFinite(RawScaleX) ? FMath::Clamp(RawScaleX, 0.25f, 4.0f) : SafeBaseScale.X,
 			FMath::IsFinite(RawScaleY) ? FMath::Clamp(RawScaleY, 0.25f, 4.0f) : SafeBaseScale.Y);
-		if (!DesiredScale.Equals(Entry.LastAppliedScale, KINDA_SMALL_NUMBER))
-		{
-			TransformWidget->SetRenderScale(DesiredScale);
-			Entry.LastAppliedScale = DesiredScale;
-		}
 
 		// Always keep translation synced cleanly: apply clamped offset (±40px / ±200px for custom) when motion is active, or reset cleanly to base.
 		const FVector2D SafeStyleOffset(
@@ -2452,11 +2474,14 @@ void UUIForgeController::Tick(float DeltaTime)
 			: FVector2D::ZeroVector;
 		const FVector2D DesiredTrans = bHasMotionTranslate ? (BaseTrans + ClampedMotionOffset) : BaseTrans;
 		Entry.bHasActiveMotionTranslation = bHasMotionTranslate;
-		if (!DesiredTrans.Equals(Entry.LastAppliedTranslation, KINDA_SMALL_NUMBER))
-		{
-			TransformWidget->SetRenderTranslation(DesiredTrans);
-			Entry.LastAppliedTranslation = DesiredTrans;
-		}
+
+		// Defer SetRenderScale / SetRenderTranslation to Pass 1.5 so Button Decal followers stay 100% deterministic.
+		FPass1Transform& P1T = Pass1Transforms.Add(Pair.Key);
+		P1T.BaseScale = SafeBaseScale;
+		P1T.DesiredScale = DesiredScale;
+		P1T.BaseTrans = BaseTrans;
+		P1T.DesiredTrans = DesiredTrans;
+		P1T.bHasMotionTranslate = bHasMotionTranslate;
 
 		// Always keep rotation angle synced cleanly: apply clamped delta when motion is active, or reset to SafeBaseAngle.
 		const float SafeBaseAngle = FMath::IsFinite(Style->RotationAngle) ? FMath::Clamp(Style->RotationAngle, -360.0f, 360.0f) : 0.0f;
@@ -2567,15 +2592,27 @@ void UUIForgeController::Tick(float DeltaTime)
 						FoundOverlayImgPtr->SetRenderTransformPivot(TargetPivot);
 						Cache.LastPivot = TargetPivot;
 					}
-					if (bForceImg || !Cache.LastScale.Equals(TargetScale, KINDA_SMALL_NUMBER))
+					const bool bDeferScaleTransToPass15 = (!bIsDescendant && !Style->FollowButtonElement.IsNone());
+					if (bDeferScaleTransToPass15)
 					{
-						FoundOverlayImgPtr->SetRenderScale(TargetScale);
-						Cache.LastScale = TargetScale;
+						if (FPass1Transform* CurP1T = Pass1Transforms.Find(Pair.Key))
+						{
+							CurP1T->DecalFXLayerKeys.Add(LayerKey);
+							CurP1T->DecalFXLocalTrans.Add(LocalTrans);
+						}
 					}
-					if (bForceImg || !Cache.LastTranslation.Equals(TargetTrans, KINDA_SMALL_NUMBER))
+					else
 					{
-						FoundOverlayImgPtr->SetRenderTranslation(TargetTrans);
-						Cache.LastTranslation = TargetTrans;
+						if (bForceImg || !Cache.LastScale.Equals(TargetScale, KINDA_SMALL_NUMBER))
+						{
+							FoundOverlayImgPtr->SetRenderScale(TargetScale);
+							Cache.LastScale = TargetScale;
+						}
+						if (bForceImg || !Cache.LastTranslation.Equals(TargetTrans, KINDA_SMALL_NUMBER))
+						{
+							FoundOverlayImgPtr->SetRenderTranslation(TargetTrans);
+							Cache.LastTranslation = TargetTrans;
+						}
 					}
 					if (bForceImg || !FMath::IsNearlyEqual(Cache.LastAngle, TargetAngle, KINDA_SMALL_NUMBER))
 					{
@@ -2740,6 +2777,119 @@ void UUIForgeController::Tick(float DeltaTime)
 		SyncStateMIDParams(PressedMIDs, Pair.Key);
 		Entry.bLastHadFocusRing = Style->bEnableFocusRing;
 	}
+
+	// Pass 1.5: Apply final transforms deterministically (with Button Decal host scale + motion lockstep).
+	for (const TPair<FName, FPass1Transform>& TItem : Pass1Transforms)
+	{
+		FUIForgeRegisteredWidget* EntryPtr = RegisteredElements.Find(TItem.Key);
+		const FUIForgeElementStyle* Style = ActiveTheme->FindElementStyle(TItem.Key);
+		if (!EntryPtr || !Style)
+		{
+			continue;
+		}
+		UWidget* TransformWidget = EntryPtr->TransformWidget.Get();
+		UWidget* VisualWidget = EntryPtr->VisualWidget.Get();
+		if (!IsValid(TransformWidget))
+		{
+			continue;
+		}
+
+		const FPass1Transform& T = TItem.Value;
+		FVector2D FinalScale = T.DesiredScale;
+		FVector2D FinalTrans = T.DesiredTrans;
+
+		const bool bIsNonInteractive = !UIForgeControllerPrivate::IsInteractiveWidget(TransformWidget)
+			&& !UIForgeControllerPrivate::IsInteractiveWidget(VisualWidget);
+		if (bIsNonInteractive && !Style->FollowButtonElement.IsNone() && Style->FollowButtonElement != TItem.Key)
+		{
+			const FUIForgeRegisteredWidget* HostEntry = RegisteredElements.Find(Style->FollowButtonElement);
+			const FPass1Transform* HostT = Pass1Transforms.Find(Style->FollowButtonElement);
+			const FUIForgeElementStyle* HostStyle = ActiveTheme->FindElementStyle(Style->FollowButtonElement);
+			// Guard: host must be a visible UButton/UCheckBox with no FollowButtonElement of its own (zero cycles/chains).
+			if (HostEntry && HostT
+				&& (!HostStyle || HostStyle->FollowButtonElement.IsNone())
+				&& IsValid(HostEntry->TransformWidget.Get())
+				&& IsValid(HostEntry->VisualWidget.Get())
+				&& (HostEntry->VisualWidget->IsA<UButton>() || HostEntry->VisualWidget->IsA<UCheckBox>()))
+			{
+				const FVector2D HostDynScale(
+					(HostT->BaseScale.X > KINDA_SMALL_NUMBER && FMath::IsFinite(HostT->DesiredScale.X / HostT->BaseScale.X))
+						? FMath::Clamp(HostT->DesiredScale.X / HostT->BaseScale.X, 0.5f, 2.0f)
+						: 1.0f,
+					(HostT->BaseScale.Y > KINDA_SMALL_NUMBER && FMath::IsFinite(HostT->DesiredScale.Y / HostT->BaseScale.Y))
+						? FMath::Clamp(HostT->DesiredScale.Y / HostT->BaseScale.Y, 0.5f, 2.0f)
+						: 1.0f);
+				const FVector2D HostMotionDelta = HostT->bHasMotionTranslate
+					? (HostT->DesiredTrans - HostT->BaseTrans)
+					: FVector2D::ZeroVector;
+
+				FVector2D RadialShift = FVector2D::ZeroVector;
+				if (const UCanvasPanelSlot* DecalCS = Cast<UCanvasPanelSlot>(TransformWidget->Slot))
+				{
+					if (const UCanvasPanelSlot* HostCS = Cast<UCanvasPanelSlot>(HostEntry->TransformWidget->Slot))
+					{
+						if (DecalCS->Parent == HostCS->Parent && IsValid(DecalCS->Parent))
+						{
+							const FVector2D DecalCenter = DecalCS->GetPosition() + (FVector2D(0.5f, 0.5f) - DecalCS->GetAlignment()) * DecalCS->GetSize();
+							const FVector2D HostCenter = HostCS->GetPosition() + (FVector2D(0.5f, 0.5f) - HostCS->GetAlignment()) * HostCS->GetSize();
+							const FVector2D Rel = DecalCenter - HostCenter;
+							RadialShift = FVector2D(Rel.X * (HostDynScale.X - 1.0f), Rel.Y * (HostDynScale.Y - 1.0f));
+						}
+					}
+				}
+
+				const FVector2D SafeTotalDelta = (FMath::IsFinite(HostMotionDelta.X) && FMath::IsFinite(HostMotionDelta.Y)
+					&& FMath::IsFinite(RadialShift.X) && FMath::IsFinite(RadialShift.Y))
+					? (HostMotionDelta + RadialShift)
+					: FVector2D::ZeroVector;
+
+				FinalScale = FVector2D(
+					FMath::Clamp(T.DesiredScale.X * HostDynScale.X, 0.1f, 4.0f),
+					FMath::Clamp(T.DesiredScale.Y * HostDynScale.Y, 0.1f, 4.0f));
+				FinalTrans = T.DesiredTrans + SafeTotalDelta;
+			}
+		}
+
+		if (!FinalScale.Equals(EntryPtr->LastAppliedScale, KINDA_SMALL_NUMBER))
+		{
+			TransformWidget->SetRenderScale(FinalScale);
+			EntryPtr->LastAppliedScale = FinalScale;
+		}
+		if (!FinalTrans.Equals(EntryPtr->LastAppliedTranslation, KINDA_SMALL_NUMBER))
+		{
+			TransformWidget->SetRenderTranslation(FinalTrans);
+			EntryPtr->LastAppliedTranslation = FinalTrans;
+		}
+
+		// Write final transform once per non-descendant FX overlay on a decal element (zero double writes/frame).
+		if (T.DecalFXLayerKeys.Num() > 0 && ActiveFXLayerImages.Num() > 0)
+		{
+			for (int32 FxIdx = 0; FxIdx < T.DecalFXLayerKeys.Num(); ++FxIdx)
+			{
+				const FName& LayerKey = T.DecalFXLayerKeys[FxIdx];
+				const FVector2D LocalTrans = T.DecalFXLocalTrans[FxIdx];
+				if (TObjectPtr<UImage>* FoundImg = ActiveFXLayerImages.Find(LayerKey))
+				{
+					if (IsValid(*FoundImg))
+					{
+						FUIForgeOverlayRenderCache& Cache = OverlayRenderCaches.FindOrAdd(LayerKey);
+						const FVector2D SyncedTrans = FinalTrans + LocalTrans;
+						if (!Cache.bHasImageState || !FinalScale.Equals(Cache.LastScale, KINDA_SMALL_NUMBER))
+						{
+							(*FoundImg)->SetRenderScale(FinalScale);
+							Cache.LastScale = FinalScale;
+						}
+						if (!Cache.bHasImageState || !SyncedTrans.Equals(Cache.LastTranslation, KINDA_SMALL_NUMBER))
+						{
+							(*FoundImg)->SetRenderTranslation(SyncedTrans);
+							Cache.LastTranslation = SyncedTrans;
+						}
+						Cache.bHasImageState = true;
+					}
+				}
+			}
+		}
+	}
 }
 
 void UUIForgeController::CaptureBaseState(FUIForgeRegisteredWidget& Entry)
@@ -2758,6 +2908,7 @@ void UUIForgeController::CaptureBaseState(FUIForgeRegisteredWidget& Entry)
 
 	Entry.bHasCapturedBase = true;
 	Entry.BaseVisibility = TransformWidget->GetVisibility();
+	Entry.BaseVisualVisibility = IsValid(VisualWidget) ? VisualWidget->GetVisibility() : Entry.BaseVisibility;
 	Entry.BaseRenderTranslation = TransformWidget->GetRenderTransform().Translation;
 	Entry.BaseRenderScale = TransformWidget->GetRenderTransform().Scale;
 	Entry.BaseRenderAngle = TransformWidget->GetRenderTransformAngle();
@@ -2872,6 +3023,10 @@ void UUIForgeController::RestoreBaseState(FUIForgeRegisteredWidget& Entry)
 	}
 
 	TransformWidget->SetVisibility(Entry.BaseVisibility);
+	if (IsValid(VisualWidget) && VisualWidget != TransformWidget)
+	{
+		VisualWidget->SetVisibility(Entry.BaseVisualVisibility);
+	}
 	TransformWidget->SetRenderTranslation(Entry.BaseRenderTranslation);
 	TransformWidget->SetRenderScale(Entry.BaseRenderScale);
 	TransformWidget->SetRenderTransformAngle(Entry.BaseRenderAngle);
@@ -3037,22 +3192,39 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 		Entry.CurrentLockBlend = Style.bLocked ? 1.0f : 0.0f;
 	}
 
-	// Visibility (restore interactive widgets to Visible so hidden buttons/controls become clickable again).
+	// Visibility (restore interactive widgets to Visible so hidden buttons/controls become clickable again;
+	// force HitTestInvisible on non-interactive visuals when bClickThrough or Button Decal link is active).
 	const bool bTransformInteractive = UIForgeControllerPrivate::IsInteractiveWidget(TransformWidget);
 	const bool bVisualInteractive = UIForgeControllerPrivate::IsInteractiveWidget(VisualWidget);
 	const bool bBaseWasHidden = (Entry.BaseVisibility == ESlateVisibility::Collapsed || Entry.BaseVisibility == ESlateVisibility::Hidden);
+	const bool bForceClickThrough = Style.bVisible && !bTransformInteractive && !bVisualInteractive
+		&& (Style.bClickThrough || !Style.FollowButtonElement.IsNone());
 	const ESlateVisibility DefaultRestoreVis = bTransformInteractive
 		? ESlateVisibility::Visible
 		: ESlateVisibility::SelfHitTestInvisible;
 	const ESlateVisibility VisibleMode = bBaseWasHidden ? DefaultRestoreVis : Entry.BaseVisibility;
-	TransformWidget->SetVisibility(Style.bVisible ? VisibleMode : ESlateVisibility::Collapsed);
-	if (Style.bVisible && bVisualInteractive && IsValid(VisualWidget) && VisualWidget != TransformWidget)
+	const ESlateVisibility TargetTransformVis = Style.bVisible
+		? (bForceClickThrough ? ESlateVisibility::HitTestInvisible : VisibleMode)
+		: ESlateVisibility::Collapsed;
+	TransformWidget->SetVisibility(TargetTransformVis);
+	if (Style.bVisible && IsValid(VisualWidget) && VisualWidget != TransformWidget)
 	{
-		const ESlateVisibility VisualCurVis = VisualWidget->GetVisibility();
-		if (VisualCurVis == ESlateVisibility::Collapsed || VisualCurVis == ESlateVisibility::Hidden
-			|| (bBaseWasHidden && VisualCurVis == ESlateVisibility::SelfHitTestInvisible))
+		if (bForceClickThrough)
 		{
-			VisualWidget->SetVisibility(ESlateVisibility::Visible);
+			VisualWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+		else if (bVisualInteractive)
+		{
+			const ESlateVisibility VisualCurVis = VisualWidget->GetVisibility();
+			if (VisualCurVis == ESlateVisibility::Collapsed || VisualCurVis == ESlateVisibility::Hidden
+				|| (bBaseWasHidden && VisualCurVis == ESlateVisibility::SelfHitTestInvisible))
+			{
+				VisualWidget->SetVisibility(ESlateVisibility::Visible);
+			}
+		}
+		else if (VisualWidget->GetVisibility() == ESlateVisibility::HitTestInvisible && Entry.BaseVisualVisibility != ESlateVisibility::HitTestInvisible)
+		{
+			VisualWidget->SetVisibility(Entry.BaseVisualVisibility);
 		}
 	}
 
@@ -3671,21 +3843,9 @@ void UUIForgeController::ApplyStyleToElement(FUIForgeRegisteredWidget& Entry, co
 		float AutoPadV = FMath::Clamp(PadRefH * 0.14f, 3.0f, 16.0f);
 		if (IsValid(Style.IdleSprite) && Style.bUse9Slice && Style.bUsePixelSliceMargin)
 		{
-			constexpr float MaxBorderFraction = 0.60f;
-			const float SumX = FMath::Max(0.0f, Style.SliceMarginPx.Left) + FMath::Max(0.0f, Style.SliceMarginPx.Right);
-			const float SumY = FMath::Max(0.0f, Style.SliceMarginPx.Top) + FMath::Max(0.0f, Style.SliceMarginPx.Bottom);
-			float FitScale = 1.0f;
-			if (SumX > KINDA_SMALL_NUMBER && SumX > PadRefW * MaxBorderFraction)
-			{
-				FitScale = FMath::Min(FitScale, (PadRefW * MaxBorderFraction) / SumX);
-			}
-			if (SumY > KINDA_SMALL_NUMBER && SumY > PadRefH * MaxBorderFraction)
-			{
-				FitScale = FMath::Min(FitScale, (PadRefH * MaxBorderFraction) / SumY);
-			}
-			FitScale = FMath::Clamp(FitScale, 0.05f, 1.0f);
-			const float RenderedCapX = FMath::Max(Style.SliceMarginPx.Left, Style.SliceMarginPx.Right) * FitScale;
-			const float RenderedCapY = FMath::Max(Style.SliceMarginPx.Top, Style.SliceMarginPx.Bottom) * FitScale;
+			const float Scaled = UIForgeControllerPrivate::ComputeNineSlicePixelScale(Style, FVector2D(PadRefW, PadRefH));
+			const float RenderedCapX = FMath::Max(UIForgeControllerPrivate::SanitizeMarginPx(Style.SliceMarginPx.Left), UIForgeControllerPrivate::SanitizeMarginPx(Style.SliceMarginPx.Right)) * Scaled;
+			const float RenderedCapY = FMath::Max(UIForgeControllerPrivate::SanitizeMarginPx(Style.SliceMarginPx.Top), UIForgeControllerPrivate::SanitizeMarginPx(Style.SliceMarginPx.Bottom)) * Scaled;
 			AutoPadH = FMath::Clamp(RenderedCapX + PadRefH * 0.22f, 12.0f, PadRefW * 0.35f);
 			AutoPadV = FMath::Clamp(RenderedCapY * 0.45f, 3.0f, PadRefH * 0.28f);
 		}
@@ -5563,6 +5723,51 @@ void UUIForgeController::ApplyNineSlicePixels(FSlateBrush& Brush, UTexture2D* Te
 		NormalizePx(TopPx, TexH),
 		NormalizePx(RightPx, TexW),
 		NormalizePx(BottomPx, TexH));
+}
+
+FMargin UUIForgeController::ComputeEffectiveNineSliceBorderPx(
+	const UTexture2D* SpriteTex,
+	const FVector2D& TargetWidgetSize,
+	const FUIForgeElementStyle& Style,
+	const FMargin& Default9SliceMargin)
+{
+	if (!IsValid(SpriteTex) || !Style.bUse9Slice)
+	{
+		return FMargin(0.0f);
+	}
+
+	const FVector2D TrueSz = UIForgeControllerPrivate::GetTrueTextureSize(SpriteTex);
+	const FVector2D ImgSz = UIForgeControllerPrivate::ComputeNineSliceImageSize(TrueSz, TargetWidgetSize, Style);
+
+	auto ClampUV = [](float V) -> float
+	{
+		return FMath::IsFinite(V) ? FMath::Clamp(V, 0.0f, 0.49f) : 0.0f;
+	};
+
+	float UL = 0.0f, UT = 0.0f, UR = 0.0f, UB = 0.0f;
+	if (Style.bUsePixelSliceMargin)
+	{
+		const float SafeW = FMath::Max(1.0f, static_cast<float>(TrueSz.X));
+		const float SafeH = FMath::Max(1.0f, static_cast<float>(TrueSz.Y));
+		UL = ClampUV((FMath::IsFinite(Style.SliceMarginPx.Left) && Style.SliceMarginPx.Left >= 0.0f) ? (Style.SliceMarginPx.Left / SafeW) : 0.0f);
+		UT = ClampUV((FMath::IsFinite(Style.SliceMarginPx.Top) && Style.SliceMarginPx.Top >= 0.0f) ? (Style.SliceMarginPx.Top / SafeH) : 0.0f);
+		UR = ClampUV((FMath::IsFinite(Style.SliceMarginPx.Right) && Style.SliceMarginPx.Right >= 0.0f) ? (Style.SliceMarginPx.Right / SafeW) : 0.0f);
+		UB = ClampUV((FMath::IsFinite(Style.SliceMarginPx.Bottom) && Style.SliceMarginPx.Bottom >= 0.0f) ? (Style.SliceMarginPx.Bottom / SafeH) : 0.0f);
+	}
+	else
+	{
+		const FMargin& Src = Style.bUseGlobalSliceMargin ? Default9SliceMargin : Style.SliceMargin;
+		UL = ClampUV(Src.Left);
+		UT = ClampUV(Src.Top);
+		UR = ClampUV(Src.Right);
+		UB = ClampUV(Src.Bottom);
+	}
+
+	return FMargin(
+		UL * static_cast<float>(ImgSz.X),
+		UT * static_cast<float>(ImgSz.Y),
+		UR * static_cast<float>(ImgSz.X),
+		UB * static_cast<float>(ImgSz.Y));
 }
 
 void UUIForgeController::ApplyProceduralFX(UMaterialInstanceDynamic* MID, const FUIFProceduralFXParams& FX)

@@ -40,7 +40,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Runtime/Launch/Resources/Version.h"
-#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 9
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
 #include "Materials/MaterialParameters.h"
 #else
 #include "MaterialTypes.h"
@@ -683,6 +683,8 @@ namespace UIForgeMCPPrivate
 		Obj->SetBoolField(TEXT("bOverrideZOrder"), Style.bOverrideZOrder);
 		Obj->SetNumberField(TEXT("ZOrder"), Style.ZOrder);
 		Obj->SetBoolField(TEXT("bAllowOverhang"), Style.bAllowOverhang);
+		Obj->SetBoolField(TEXT("bClickThrough"), Style.bClickThrough);
+		Obj->SetStringField(TEXT("FollowButtonElement"), Style.FollowButtonElement.IsNone() ? FString() : Style.FollowButtonElement.ToString());
 		Obj->SetObjectField(TEXT("TintColor"), ColorToJson(Style.TintColor));
 		Obj->SetNumberField(TEXT("HueShift"), Style.HueShift);
 		Obj->SetNumberField(TEXT("Saturation"), Style.Saturation);
@@ -753,7 +755,9 @@ namespace UIForgeMCPPrivate
 		NineSlicePxObj->SetNumberField(TEXT("top_px"), Style.SliceMarginPx.Top);
 		NineSlicePxObj->SetNumberField(TEXT("right_px"), Style.SliceMarginPx.Right);
 		NineSlicePxObj->SetNumberField(TEXT("bottom_px"), Style.SliceMarginPx.Bottom);
+		NineSlicePxObj->SetNumberField(TEXT("border_scale"), Style.NineSliceBorderScale);
 		Obj->SetObjectField(TEXT("nine_slice_px"), NineSlicePxObj);
+		Obj->SetNumberField(TEXT("NineSliceBorderScale"), Style.NineSliceBorderScale);
 
 		TSharedPtr<FJsonObject> MatFXObj = MakeShared<FJsonObject>();
 		MatFXObj->SetBoolField(TEXT("enabled"), Style.bUseProceduralFX);
@@ -2268,6 +2272,35 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 				return false;
 			}
 		}
+		if (StyleObj->HasField(TEXT("bClickThrough")))
+		{
+			const TSharedPtr<FJsonValue> CTVal = StyleObj->TryGetField(TEXT("bClickThrough"));
+			if (!CTVal.IsValid() || CTVal->Type != EJson::Boolean)
+			{
+				OutError = TEXT("Field 'bClickThrough' must be a boolean.");
+				return false;
+			}
+		}
+		if (StyleObj->HasField(TEXT("FollowButtonElement")))
+		{
+			const TSharedPtr<FJsonValue> FBVal = StyleObj->TryGetField(TEXT("FollowButtonElement"));
+			if (!FBVal.IsValid() || FBVal->Type != EJson::String)
+			{
+				OutError = TEXT("Field 'FollowButtonElement' must be a string.");
+				return false;
+			}
+			const FString FBStr = FBVal->AsString().TrimStartAndEnd();
+			if (!FBStr.IsEmpty() && !UIForgeMCPPrivate::IsValidIdentifierName(FBStr))
+			{
+				OutError = FString::Printf(TEXT("Invalid 'FollowButtonElement': '%s'."), *FBStr);
+				return false;
+			}
+			if (!FBStr.IsEmpty() && FBStr.Equals(ElemStr, ESearchCase::IgnoreCase))
+			{
+				OutError = TEXT("Field 'FollowButtonElement' cannot reference the element itself.");
+				return false;
+			}
+		}
 		if (StyleObj->HasField(TEXT("ShadowOffset")))
 		{
 			FVector2D TmpVec(0.0f, 3.0f);
@@ -2324,6 +2357,30 @@ bool UUIForgeMCPEditorSubsystem::ValidateAndBuildOp(UUIForgeThemeDataAsset* Them
 		{
 			FMargin TmpMargin;
 			if (!UIForgeMCPPrivate::JsonToMarginStrict(StyleObj->TryGetField(TEXT("SliceMargin")), TmpMargin, 0.0f, 0.49f, TEXT("SliceMargin"), OutError))
+			{
+				return false;
+			}
+		}
+		auto ValidateBorderScaleField = [&OutError](const TSharedPtr<FJsonObject>& Obj, const TCHAR* Key, const TCHAR* Label) -> bool
+		{
+			if (!Obj.IsValid() || !Obj->HasField(Key)) { return true; }
+			const TSharedPtr<FJsonValue> Val = Obj->TryGetField(Key);
+			double Num = 1.0;
+			if (!Val.IsValid() || Val->Type != EJson::Number || !Val->TryGetNumber(Num) || !FMath::IsFinite(Num) || Num < 0.05 || Num > 2.0)
+			{
+				OutError = FString::Printf(TEXT("Field '%s' must be a finite number in [0.05, 2.0]."), Label);
+				return false;
+			}
+			return true;
+		};
+		if (!ValidateBorderScaleField(StyleObj, TEXT("NineSliceBorderScale"), TEXT("NineSliceBorderScale"))
+			|| !ValidateBorderScaleField(StyleObj, TEXT("nine_slice_border_scale"), TEXT("nine_slice_border_scale")))
+		{
+			return false;
+		}
+		if (const TSharedPtr<FJsonObject>* NSObjPtr = RequireObjectIfPresent(TEXT("nine_slice_px")))
+		{
+			if (!ValidateBorderScaleField(*NSObjPtr, TEXT("border_scale"), TEXT("nine_slice_px.border_scale")))
 			{
 				return false;
 			}
@@ -2798,6 +2855,17 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 		if (StyleObj->TryGetBoolField(TEXT("bOverrideZOrder"), bVal)) { Style.bOverrideZOrder = bVal; }
 		if (StyleObj->TryGetNumberField(TEXT("ZOrder"), NumVal)) { Style.ZOrder = FMath::RoundToInt(UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, static_cast<float>(Style.ZOrder), -100.0f, 1000.0f)); }
 		if (StyleObj->TryGetBoolField(TEXT("bAllowOverhang"), bVal)) { Style.bAllowOverhang = bVal; }
+		if (StyleObj->TryGetBoolField(TEXT("bClickThrough"), bVal)) { Style.bClickThrough = bVal; }
+		FString FBStr;
+		if (StyleObj->TryGetStringField(TEXT("FollowButtonElement"), FBStr))
+		{
+			FBStr.TrimStartAndEndInline();
+			Style.FollowButtonElement = FBStr.IsEmpty() ? NAME_None : FName(*FBStr);
+			if (!Style.FollowButtonElement.IsNone())
+			{
+				Style.bClickThrough = true;
+			}
+		}
 		if (StyleObj->HasField(TEXT("TintColor")) && !UIForgeMCPPrivate::JsonToColor(StyleObj->TryGetField(TEXT("TintColor")), Style.TintColor)) { OutError = TEXT("Invalid 'TintColor'."); return false; }
 		if (StyleObj->TryGetNumberField(TEXT("HueShift"), NumVal)) { Style.HueShift = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.HueShift, -180.0f, 180.0f); }
 		if (StyleObj->TryGetNumberField(TEXT("Saturation"), NumVal)) { Style.Saturation = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.Saturation, 0.0f, 2.0f); }
@@ -2960,7 +3028,10 @@ bool UUIForgeMCPEditorSubsystem::ApplyValidatedOpToTheme(UUIForgeThemeDataAsset*
 			if (NSObj->TryGetNumberField(TEXT("top_px"), NumVal))    { Style.SliceMarginPx.Top = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.SliceMarginPx.Top, 0.0f, 2048.0f); }
 			if (NSObj->TryGetNumberField(TEXT("right_px"), NumVal))  { Style.SliceMarginPx.Right = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.SliceMarginPx.Right, 0.0f, 2048.0f); }
 			if (NSObj->TryGetNumberField(TEXT("bottom_px"), NumVal)) { Style.SliceMarginPx.Bottom = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.SliceMarginPx.Bottom, 0.0f, 2048.0f); }
+			if (NSObj->TryGetNumberField(TEXT("border_scale"), NumVal)) { Style.NineSliceBorderScale = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.NineSliceBorderScale, 0.05f, 2.0f); }
 		}
+		if (StyleObj->TryGetNumberField(TEXT("NineSliceBorderScale"), NumVal))    { Style.NineSliceBorderScale = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.NineSliceBorderScale, 0.05f, 2.0f); }
+		if (StyleObj->TryGetNumberField(TEXT("nine_slice_border_scale"), NumVal)) { Style.NineSliceBorderScale = UIForgeMCPPrivate::SanitizeFiniteClamp(NumVal, Style.NineSliceBorderScale, 0.05f, 2.0f); }
 
 		const TSharedPtr<FJsonObject>* MatFXPtr = nullptr;
 		if (StyleObj->TryGetObjectField(TEXT("material_fx"), MatFXPtr) && MatFXPtr && MatFXPtr->IsValid())
@@ -3352,7 +3423,7 @@ bool UUIForgeMCPEditorSubsystem::HandleCatalog(const FHttpServerRequest& Request
 
 	TSharedPtr<FJsonObject> SchemaObj = MakeShared<FJsonObject>();
 	SchemaObj->SetArrayField(TEXT("nine_slice_px"), MakeStringArray({
-		TEXT("enabled"), TEXT("left_px"), TEXT("top_px"), TEXT("right_px"), TEXT("bottom_px")
+		TEXT("enabled"), TEXT("left_px"), TEXT("top_px"), TEXT("right_px"), TEXT("bottom_px"), TEXT("border_scale")
 	}));
 	SchemaObj->SetArrayField(TEXT("material_fx"), MakeStringArray({
 		TEXT("enabled"), TEXT("WaveAmplitude"), TEXT("LiquidSpeed"), TEXT("GlowIntensity"),

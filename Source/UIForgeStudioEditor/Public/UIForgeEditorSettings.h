@@ -80,6 +80,51 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "UIForge")
 	TArray<FUIForgeScreenHierarchyEntry> ScreenHierarchy;
 
+	static constexpr const TCHAR* BuiltInSampleProjectRoot = TEXT("/UIForgeStudio/Demo/DarkFantasyShowcase");
+
+	static bool IsBuiltInSampleProjectPath(const FString& Path)
+	{
+		if (Path.IsEmpty())
+		{
+			return false;
+		}
+		if (Path.Contains(TEXT("..")) || Path.Contains(TEXT("\\")) || Path.Contains(TEXT("/Engine/Transient"), ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
+		FString Normalized = Path;
+		while (Normalized.EndsWith(TEXT("/")))
+		{
+			Normalized.LeftChopInline(1);
+		}
+		const FString SampleRoot(BuiltInSampleProjectRoot);
+		return Normalized.Equals(SampleRoot, ESearchCase::IgnoreCase)
+			|| Normalized.StartsWith(SampleRoot + TEXT("/"), ESearchCase::IgnoreCase);
+	}
+
+	static bool IsValidPreviewProjectRoot(const FString& FolderPath)
+	{
+		return IsValidProjectFolderPath(FolderPath) || IsBuiltInSampleProjectPath(FolderPath);
+	}
+
+	static bool IsValidPreviewObjectPath(const FString& Path)
+	{
+		if (IsValidSessionGameObjectPath(Path))
+		{
+			return true;
+		}
+		if (!IsBuiltInSampleProjectPath(Path))
+		{
+			return false;
+		}
+		if (!FPackageName::IsValidObjectPath(Path))
+		{
+			return false;
+		}
+		const FString PkgName = FPackageName::ObjectPathToPackageName(Path);
+		return FPackageName::IsValidLongPackageName(PkgName);
+	}
+
 	static bool IsValidProjectFolderPath(const FString& FolderPath)
 	{
 		if (FolderPath.IsEmpty() || !FolderPath.StartsWith(TEXT("/Game/"), ESearchCase::CaseSensitive))
